@@ -264,9 +264,12 @@ diagnostics, not attested execution times or identity inputs.
 Font catalogue and fallback measurements now use approximately four-millisecond
 work slices, checked between native reads, rather than yielding every eight fonts.
 All candidates, texts, metrics, ordering and hashes are retained. The first
-handoff uses a MessageChannel task. Later slices use `scheduler.postTask()`
-where available so they need not wait on the message queue, and fall back to
-MessageChannel if task scheduling fails. Neither mechanism guarantees a paint
+handoff uses a MessageChannel task. Later slices resume with `scheduler.yield()`
+where available, ahead of tasks the page has already queued, so a busy page after
+sign-in or navigation does not make each slice wait behind its work. Without
+`yield()` they use `scheduler.postTask()`, and fall back to MessageChannel if task
+scheduling fails. Before GPU work, collection waits up to 100 ms for the
+font-preference frame to load. None of these guarantees a paint
 or an input-latency bound. A single native call, GPU initialization or other
 browser work can still block longer than a slice. This targets responsiveness,
 not a guaranteed reduction in total collection time. The default budget remains
@@ -345,7 +348,7 @@ pnpm test
 
 Tests use isolated browser contexts and block external page requests. They cover
 canonical hashes, optional storage, availability, deadlines/cleanup, all 96 font
-candidates, time-budgeted yields, aborting a paused slice, port/frame cleanup,
+candidates, time-budgeted yields, font slices on a busy Chromium page, aborting a paused slice, port/frame cleanup,
 identity-before-diagnostics delivery, detached snapshots, callback failure isolation,
 delayed-timeout cancellation before reads/after yields with concurrent pending audio,
 retained hints under slow fonts, stalled font-preference frames, Chromium CPU throttling

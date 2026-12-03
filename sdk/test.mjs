@@ -642,10 +642,10 @@ try {
 					const Channel = MessageChannel;
 					window.channelPosts = 0;
 					window.nativeTasks = 0;
-					const postTask = scheduler.postTask.bind(scheduler);
-					scheduler.postTask = (...args) => {
+					const nativeYield = scheduler.yield.bind(scheduler);
+					scheduler.yield = (...args) => {
 						window.nativeTasks++;
-						return postTask(...args);
+						return nativeYield(...args);
 					};
 					globalThis.MessageChannel = class extends Channel {
 						constructor() {
@@ -671,6 +671,30 @@ try {
 				assert.equal(await starved.locator('iframe').count(), 0);
 				await starved.close();
 				report.checks.push({ browser: name, check: 'Font continuations complete with stalled MessageChannel delivery', passed: true });
+
+				const busy = await fresh(() => {
+					window.tasksDuringFonts = 0;
+					window.busyUntil = performance.now() + 3000;
+					const task = () => {
+						if (document.querySelector('iframe[title="Fraud-prevention font probe"]')) window.tasksDuringFonts++;
+						const end = performance.now() + 20;
+						while (performance.now() < end);
+						if (performance.now() < window.busyUntil) setTimeout(task, 0);
+					};
+					setTimeout(task, 0);
+				});
+				const contended = await busy.evaluate(async () => {
+					const r = await OpenFingerprint.collect({ timeoutMs: 5000 });
+					window.busyUntil = 0;
+					return { identified: !!r.fingerprint, tasksDuringFonts };
+				});
+				assert(contended.identified);
+				assert(
+					contended.tasksDuringFonts <= 4,
+					`Later font slices must resume ahead of queued page tasks (${contended.tasksDuringFonts} ran)`
+				);
+				await busy.close();
+				report.checks.push({ browser: name, check: 'Font slices resume ahead of a busy page', passed: true });
 			}
 
 			const batching = await fresh(() => {
