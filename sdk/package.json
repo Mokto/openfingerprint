@@ -1,6 +1,6 @@
 {
 	"name": "@openfingerprint/sdk",
-	"version": "0.13.3",
+	"version": "0.13.4",
 	"description": "A standalone browser signal collector for fraud-prevention experiments.",
 	"keywords": [
 		"browser-fingerprinting",
