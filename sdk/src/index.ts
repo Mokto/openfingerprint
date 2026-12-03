@@ -170,9 +170,14 @@ async function fontDocument(
 	channel.port1.onmessage = () => resume?.();
 	const schedule = async () => {
 		// Keep the first handoff on the normal queue so pending audio and frame callbacks can run.
-		if (sliceStart !== -Infinity && typeof globalThis.scheduler?.postTask === 'function') {
+		// Continuation priority resumes ahead of queued page tasks instead of waiting behind each one.
+		const tasks = globalThis.scheduler as (Scheduler & { yield?: () => Promise<void> }) | undefined;
+		if (sliceStart !== -Infinity && tasks) {
 			try {
-				await globalThis.scheduler.postTask(() => resume?.(), { signal });
+				if (typeof tasks.yield === 'function') await tasks.yield();
+				else if (typeof tasks.postTask === 'function') await tasks.postTask(() => {}, { signal });
+				else throw new Error('No task scheduler');
+				resume?.();
 				return;
 			} catch {}
 		}
@@ -652,6 +657,13 @@ export async function collect(options: Options = {}): Promise<Result> {
 		const preferencesJob = run('fontPreferences');
 		for (const name of ['canvas', 'fonts', 'fontFallbacks'] as const)
 			if (!excluded.has(name)) await run(name);
+		// Font slices use continuation priority, so give the font-preference frame load a bounded chance to finish before GPU work can block.
+		let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			preferencesJob,
+			new Promise((resolve) => (preferencesTimer = setTimeout(resolve, 100)))
+		]);
+		clearTimeout(preferencesTimer);
 		await run('gpu');
 		await Promise.all([audioJob, preferencesJob]);
 		Object.assign(result.automation, await asyncAutomation);
