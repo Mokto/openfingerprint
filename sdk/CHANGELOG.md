@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.4](https://github.com/Mokto/openfingerprint/compare/sdk-v0.13.3...sdk-v0.13.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* **sdk:** resume font slices ahead of queued page tasks ([#153](https://github.com/Mokto/openfingerprint/issues/153)) ([878e3cc](https://github.com/Mokto/openfingerprint/commit/878e3ccd6c29c4551cfcf794b3e0b0a4ff272436))
+
 ## [0.13.3](https://github.com/Mokto/openfingerprint/compare/sdk-v0.13.2...sdk-v0.13.3) (2026-11-28)
 
 
