@@ -16,9 +16,10 @@ use crate::check::ApiError;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MIGRATION_LOCK: i64 = 0x4f46505649534954;
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../migrations/001_visitors.sql"),
     include_str!("../migrations/002_locale_rule.sql"),
+    include_str!("../migrations/003_retire_locale_rule.sql"),
 ];
 const LOCALE_RULE: &str = "locale-v1";
 const CANDIDATE_LIMIT: usize = 8;
@@ -349,7 +350,7 @@ impl Store {
         if let Some(row) = transaction.query_opt("SELECT visitor_id FROM of_fingerprints WHERE namespace=$1 AND site=$2 AND schema_version=$3 AND fingerprint=$4",
             &[&namespace, &site, &profile.schema_version, &profile.fingerprint]).await.map_err(|_| ())? {
             visitor = Some(row.get::<_, String>(0));
-        } else if version >= 2 && let Some(signature) = &profile.locale_signature {
+        } else if version == 2 && let Some(signature) = &profile.locale_signature {
             let candidates = transaction.query("SELECT visitor_id FROM of_rule_indexes WHERE namespace=$1 AND site=$2 AND rule=$3 AND signature=$4 ORDER BY visitor_id LIMIT $5",
                 &[&namespace, &site, &LOCALE_RULE, signature, &((CANDIDATE_LIMIT + 1) as i64)]).await.map_err(|_| ())?;
             if candidates.len() > 1 {
@@ -383,7 +384,7 @@ impl Store {
                 let value = serde_json::to_value(profile).map_err(|_| ())?;
                 transaction.execute("INSERT INTO of_visitors (namespace, site, visitor_id, profile) VALUES ($1, $2, $3, $4)",
                     &[&namespace, &site, &visitor, &value]).await.map_err(|_| ())?;
-                if version >= 2
+                if version == 2
                     && let Some(signature) = &profile.locale_signature
                 {
                     transaction.execute("INSERT INTO of_rule_indexes (namespace, site, rule, signature, visitor_id) VALUES ($1, $2, $3, $4, $5)",
