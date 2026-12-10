@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.3](https://github.com/Mokto/openfingerprint/compare/api-v0.26.2...api-v0.26.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **api:** retire the locale-v1 visitor rule ([#157](https://github.com/Mokto/openfingerprint/issues/157)) ([84178a8](https://github.com/Mokto/openfingerprint/commit/84178a8ba825d5818845c44b3e4975dba55590ff))
+* **api:** update serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#158](https://github.com/Mokto/openfingerprint/issues/158)) ([50998bb](https://github.com/Mokto/openfingerprint/commit/50998bb0151146506b4c2ab4d29088ae1d30d610))
+
 ## [0.26.2](https://github.com/Mokto/openfingerprint/compare/api-v0.26.1...api-v0.26.2) (2026-11-28)
 
 
