@@ -1,6 +1,7 @@
 name: Domain data refresh
 # Refreshes the bundled snapshot, IANA RDAP bootstrap, WHOIS servers and TLD prices weekly, and merges the PR once CI
 # passes. The chart's CronJob refreshes only domains.json in deployments; the rest reaches them through a release.
+# review-renewal proposes renewing the hand-reviewed sources before they expire; a person merges that PR.
 on:
   schedule:
     - cron: '23 5 * * 1'
@@ -98,3 +99,44 @@ jobs:
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 30 --exit-status > /dev/null
           gh pr merge "$branch" --repo "$GITHUB_REPOSITORY" --squash --delete-branch --match-head-commit "$(git rev-parse HEAD)"
           gh workflow run release-please.yml --repo "$GITHUB_REPOSITORY" --ref main
+  review-renewal:
+    needs: refresh
+    if: ${{ !cancelled() && github.repository == 'Mokto/openfingerprint' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+      - name: Re-check evidence and propose renewing reviews that expire within 14 days
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node api/renew-reviewed-sources.mjs > /tmp/report.md
+          if git diff --quiet; then
+            cat /tmp/report.md
+            exit 0
+          fi
+          if [ "$(gh pr list --state open --json headRefName --jq '[.[] | select(.headRefName | startswith("chore/review-renewal-"))] | length')" != 0 ]; then
+            echo "A renewal PR is already open"
+            exit 0
+          fi
+          today="$(date -u +%F)"
+          branch="chore/review-renewal-$today"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          git switch -c "$branch"
+          git commit -am "fix(data): renew reviewed domain sources ($today)"
+          git push origin "$branch"
+          gh pr create --head "$branch" --base main --title "fix(data): renew reviewed domain sources ($today)" --body-file /tmp/report.md --assignee "$GITHUB_REPOSITORY_OWNER"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

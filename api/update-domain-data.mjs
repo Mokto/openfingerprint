@@ -102,39 +102,55 @@ const reviewedFiles = [
     ['reviewed-relays.json', 'reviewed_relays', 'relay']
 ];
 
-export async function snapshot(fetchText = download, now = Math.floor(Date.now() / 1000)) {
+export async function snapshot(fetchText = download, now = Math.floor(Date.now() / 1000), previous = null) {
     const datasets = [];
     const mailboxes = JSON.parse(await readFile(resolve(root, 'data', 'reviewed-public-mailboxes.json'), 'utf8')).entries.map(e => e.domain);
     for (const source of sources) {
         phase = source.id;
-        const commit = JSON.parse(await fetchText(`https://api.github.com/repos/${source.repo}/commits/${source.branch}`));
-        assert(/^[a-f0-9]{40}$/.test(commit.sha), 'Invalid source revision');
-        const updated = Math.floor(Date.parse(commit.commit.committer.date) / 1000);
-        assert(Number.isSafeInteger(updated) && updated > 0 && updated <= now + 300, 'Invalid source date');
-        if (source.maxAgeDays) assert(updated >= now - source.maxAgeDays * 86400, 'Source is stale');
-        const base = `https://raw.githubusercontent.com/${source.repo}/${commit.sha}/`;
-        let license = (await fetchText(base + source.licensePath)).trim();
-        if (source.id === 'matomo_referrer_spam') {
-            assert(license.includes('## License\n'), 'Missing license declaration');
-            license = license.split('## License\n').at(-1).trim();
+        try {
+            const commit = JSON.parse(await fetchText(`https://api.github.com/repos/${source.repo}/commits/${source.branch}`));
+            assert(/^[a-f0-9]{40}$/.test(commit.sha), 'Invalid source revision');
+            const updated = Math.floor(Date.parse(commit.commit.committer.date) / 1000);
+            assert(Number.isSafeInteger(updated) && updated > 0 && updated <= now + 300, 'Invalid source date');
+            if (source.maxAgeDays) assert(updated >= now - source.maxAgeDays * 86400, 'Source is stale');
+            const base = `https://raw.githubusercontent.com/${source.repo}/${commit.sha}/`;
+            let license = (await fetchText(base + source.licensePath)).trim();
+            if (source.id === 'matomo_referrer_spam') {
+                assert(license.includes('## License\n'), 'Missing license declaration');
+                license = license.split('## License\n').at(-1).trim();
+            }
+            assert(hash(license) === source.licenseHash, 'Source license changed: review required');
+            const body = await fetchText(base + source.path, source.maxBytes);
+            if (source.domain) assert(body.includes(source.domain), 'Provider namespace evidence changed');
+            const listed = source.domain ? [source.domain] : source.id === 'fakefilter_recent' ? monitoredDomains(body, now) : source.id === 'disposable_live_services' ? liveServiceDomains(body) : domains(body);
+            const { kept, dropped } = source.domain ? { kept: listed, dropped: [] } : unprotected(listed, mailboxes);
+            if (dropped.length) console.warn(`${source.id}: ignored ${dropped.length} listing(s) of protected mail domains: ${dropped.slice(0, 20).join(', ')}`);
+            datasets.push({
+                id: source.id, category: source.category, license: source.license,
+                license_text: license, license_sha256: hash(license),
+                url: `https://github.com/${source.repo}/blob/${commit.sha}/${source.path}`,
+                revision: commit.sha, updated_at_unix: updated,
+                fetched_at_unix: now, expires_at_unix: now + 7 * 86400,
+                domains: kept,
+                allowlist: []
+            });
+        } catch (error) {
+            // Upstreams pause for days at a time; an unexpired copy keeps the other sources refreshing meanwhile.
+            const old = Array.isArray(previous?.sources) && previous.sources.find(s => s.id === source.id);
+            if (!(error instanceof assert.AssertionError && /stale/.test(error.message) && old?.expires_at_unix > now)) throw error;
+            console.warn(`${source.id}: upstream is stale; keeping the previous copy until ${new Date(old.expires_at_unix * 1000).toISOString()}`);
+            datasets.push(source.domain ? old : { ...old, domains: unprotected(old.domains, mailboxes).kept });
         }
-        assert(hash(license) === source.licenseHash, 'Source license changed: review required');
-        const body = await fetchText(base + source.path, source.maxBytes);
-        if (source.domain) assert(body.includes(source.domain), 'Provider namespace evidence changed');
-        const listed = source.domain ? [source.domain] : source.id === 'fakefilter_recent' ? monitoredDomains(body, now) : source.id === 'disposable_live_services' ? liveServiceDomains(body) : domains(body);
-        const { kept, dropped } = source.domain ? { kept: listed, dropped: [] } : unprotected(listed, mailboxes);
-        if (dropped.length) console.warn(`${source.id}: ignored ${dropped.length} listing(s) of protected mail domains: ${dropped.slice(0, 20).join(', ')}`);
-        datasets.push({
-            id: source.id, category: source.category, license: source.license,
-            license_text: license, license_sha256: hash(license),
-            url: `https://github.com/${source.repo}/blob/${commit.sha}/${source.path}`,
-            revision: commit.sha, updated_at_unix: updated,
-            fetched_at_unix: now, expires_at_unix: now + 7 * 86400,
-            domains: kept,
-            allowlist: []
-        });
     }
     const cc0 = datasets.find(s => s.license === 'CC0-1.0').license_text;
+    datasets.push(...await reviewedDatasets(cc0, now));
+    const result = JSON.stringify({ version: 1, sources: datasets }) + '\n';
+    assert(Buffer.byteLength(result) <= limit, 'Snapshot too large');
+    return result;
+}
+
+export async function reviewedDatasets(cc0, now = Math.floor(Date.now() / 1000)) {
+    const datasets = [];
     for (const [file, id, category] of reviewedFiles) {
         phase = id;
         const reviewed = await readFile(resolve(root, 'data', file), 'utf8');
@@ -151,13 +167,12 @@ export async function snapshot(fetchText = download, now = Math.floor(Date.now()
             domains: domains(curated.entries.map(s => s.domain).join('\n')), allowlist: []
         });
     }
-    const result = JSON.stringify({ version: 1, sources: datasets }) + '\n';
-    assert(Buffer.byteLength(result) <= limit, 'Snapshot too large');
-    return result;
+    return datasets;
 }
 
 export async function update(output, fetchText = download) {
-    const data = await snapshot(fetchText);
+    const previous = await readFile(output, 'utf8').then(JSON.parse).catch(() => null);
+    const data = await snapshot(fetchText, undefined, previous);
     await mkdir(dirname(output), { recursive: true });
     const temporary = `${output}.${randomBytes(8).toString('hex')}.tmp`;
     try {
@@ -168,17 +183,23 @@ export async function update(output, fetchText = download) {
 }
 
 const serviceAccount = '/var/run/secrets/kubernetes.io/serviceaccount';
-export async function kubernetes(name, data, { dir = serviceAccount, env = process.env } = {}) {
-    phase = 'configmap';
+async function cluster({ dir = serviceAccount, env = process.env } = {}) {
     const [token, namespace] = await Promise.all(['token', 'namespace'].map(f => readFile(`${dir}/${f}`, 'utf8').then(s => s.trim())));
     const host = env.KUBERNETES_SERVICE_HOST;
     assert(host && /^\d+$/.test(env.KUBERNETES_SERVICE_PORT ?? ''), 'Not running in a Kubernetes pod');
     const base = `https://${host.includes(':') ? `[${host}]` : host}:${env.KUBERNETES_SERVICE_PORT}/api/v1/namespaces/${encodeURIComponent(namespace)}/configmaps`;
-    const call = async (url, method, body, type) => {
-        const response = await fetch(url, {
-            method, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(20000),
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': type, Accept: 'application/json' }
-        });
+    const request = (url, method, body, type) => fetch(url, {
+        method, body: body && JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(20000),
+        headers: { Authorization: `Bearer ${token}`, ...(type && { 'Content-Type': type }), Accept: 'application/json' }
+    });
+    return { base, request };
+}
+
+export async function kubernetes(name, data, options) {
+    phase = 'configmap';
+    const { base, request } = await cluster(options);
+    const call = async (...args) => {
+        const response = await request(...args);
         await response.body?.cancel();
         return response.status;
     };
@@ -188,9 +209,17 @@ export async function kubernetes(name, data, { dir = serviceAccount, env = proce
     assert(status === 200 || status === 201, `ConfigMap update failed (HTTP ${status})`);
 }
 
-export async function publish(name, fetchText = download, write = kubernetes) {
+export async function deployed(name, options) {
+    const { base, request } = await cluster(options);
+    const response = await request(`${base}/${name}`, 'GET');
+    if (!response.ok) { await response.body?.cancel(); return null; }
+    return JSON.parse((await response.json()).data?.['domains.json'] ?? 'null');
+}
+
+export async function publish(name, fetchText = download, write = kubernetes, read = deployed) {
     assert(/^[a-z0-9](?:[a-z0-9-]{0,251}[a-z0-9])?$/.test(name), 'Invalid ConfigMap name');
-    const data = await snapshot(fetchText);
+    const previous = await read(name).catch(() => null);
+    const data = await snapshot(fetchText, undefined, previous);
     // ponytail: ConfigMaps cap at 1 MiB; move to a volume or object store if sources outgrow it.
     assert(Buffer.byteLength(data) <= 1000000, 'Snapshot exceeds the ConfigMap size limit');
     await write(name, data);
