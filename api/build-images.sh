@@ -19,8 +19,18 @@ build -f api/Dockerfile -t "$api"
 node api/test.mjs --image "$api"
 
 build --build-arg "API_IMAGE=$api" -f api/updater.Dockerfile -t "$updater"
-run -v "$out:/out" "$updater" --output /out/domains.json
-node -e 'const d = require(process.argv[1]); if (d.version !== 1 || d.sources.length < 7) process.exit(1)' "$out/domains.json"
+# A third-party source being down or stale is not an image defect; the updater keeps the
+# previous snapshot in production and the weekly refresh reports it.
+status=0
+run -v "$out:/out" "$updater" --output /out/domains.json 2>"$out/updater.err" || status=$?
+cat "$out/updater.err" >&2
+if [ "$status" = 0 ]; then
+    node -e 'const d = require(process.argv[1]); if (d.version !== 1 || d.sources.length < 7) process.exit(1)' "$out/domains.json"
+elif grep -qE ': (Source is stale|Monitored feed is stale or invalid|Public source unavailable \(HTTP [0-9]+\))\. The previous snapshot was preserved\.$' "$out/updater.err"; then
+    echo "::warning::Domain updater smoke test skipped the snapshot check: $(cat "$out/updater.err")"
+else
+    exit 1
+fi
 run --entrypoint /nodejs/bin/node -v "$out:/out" "$updater" /app/update-country-data.mjs --output /out/country.mmdb
 test -s "$out/country.mmdb"
 
