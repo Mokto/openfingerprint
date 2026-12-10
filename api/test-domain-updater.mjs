@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { suffixMatcher, tally } from './mine-disposable-infra.mjs';
 import { derive } from './update-tld-prices.mjs';
-import { domains, liveServiceDomains, monitoredDomains, download, snapshot, update, unprotected, publish, kubernetes } from './update-domain-data.mjs';
+import { domains, liveServiceDomains, monitoredDomains, download, snapshot, update, unprotected, publish, kubernetes, deployed } from './update-domain-data.mjs';
+import { moved } from './renew-reviewed-sources.mjs';
 
 assert.deepEqual(domains('# note\nMAIL.example\nmail.example\nbücher.example\n'), ['mail.example', 'xn--bcher-kva.example']);
 for (const value of ['', 'https://example.test', 'bad..example', 'example.test/path', `example.test${String.fromCharCode(92)}evil`, String.fromCharCode(1) + 'example.test', 'example.test' + String.fromCharCode(0), '*.example.test', '192.0.2.1', 'x'.repeat(64) + '.example']) {
@@ -68,7 +69,14 @@ async function publicSource(url) {
 const result = JSON.parse(await snapshot(publicSource, now));
 assert.equal(result.sources.length, 10);
 assert.equal(result.sources.find(s => s.id === 'disposable_live_services').domains.length, 502);
-await assert.rejects(snapshot(async url => url.includes('api.github.com/repos/disposable/') ? JSON.stringify({ sha: 'b'.repeat(40), commit: { committer: { date: new Date((now - 4 * 86400) * 1000).toISOString() } } }) : publicSource(url), now), /stale/);
+const staleUpstream = async url => url.includes('api.github.com/repos/disposable/') ? JSON.stringify({ sha: 'b'.repeat(40), commit: { committer: { date: new Date((now - 4 * 86400) * 1000).toISOString() } } }) : publicSource(url);
+await assert.rejects(snapshot(staleUpstream, now), /stale/);
+const liveSource = result.sources.find(s => s.id === 'disposable_live_services');
+const previous = { sources: [{ ...liveSource, revision: 'c'.repeat(40), domains: [...liveSource.domains, 'gmail.com'] }] };
+const carried = JSON.parse(await snapshot(staleUpstream, now, previous)).sources.find(s => s.id === 'disposable_live_services');
+assert.deepEqual([carried.revision, carried.domains], ['c'.repeat(40), liveSource.domains], 'A stale upstream keeps its unexpired previous copy, minus protected domains');
+await assert.rejects(snapshot(staleUpstream, now, { sources: [{ ...liveSource, expires_at_unix: now }] }), /stale/);
+await assert.rejects(snapshot(async url => url.endsWith('LICENSE.txt') ? 'Terms changed' : publicSource(url), now, previous), /license changed/);
 for (const s of result.sources) {
     assert.equal(createHash('sha256').update(s.license_text).digest('hex'), s.license_sha256);
     assert(s.expires_at_unix > s.fetched_at_unix);
@@ -113,6 +121,10 @@ try {
     } finally { globalThis.fetch = fetch; }
     await update(path, publicSource);
     assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 1);
+    const written = await readFile(path, 'utf8');
+    await update(path, staleUpstream);
+    const kept = text => JSON.parse(text).sources.find(s => s.id === 'disposable_live_services');
+    assert.deepEqual(kept(await readFile(path, 'utf8')), kept(written), 'The output file is the previous copy');
 } finally { await rm(dir, { recursive: true, force: true }); }
 assert.deepEqual(unprotected(['gmail.com', 'mx.google.com', 'yandex.net', 'com.br', 'mail.example', 'notgmail.com']), {
     kept: ['com.br', 'mail.example', 'notgmail.com'], dropped: ['gmail.com', 'mx.google.com', 'yandex.net']
@@ -129,6 +141,8 @@ const published = [];
 await publish('openfingerprint-domain-data', publicSource, async (name, data) => published.push([name, JSON.parse(data).version]));
 assert.deepEqual(published, [['openfingerprint-domain-data', 1]]);
 await assert.rejects(publish('Bad_Name', publicSource, async () => assert.fail('must not write')), /ConfigMap name/);
+await publish('openfingerprint-domain-data', staleUpstream, async (name, data) => published.push([name, JSON.parse(data).sources.find(s => s.id === 'disposable_live_services').revision]), async () => previous);
+assert.deepEqual(published.at(-1), ['openfingerprint-domain-data', 'c'.repeat(40)]);
 await assert.rejects(publish('openfingerprint-domain-data', async url => url.endsWith('disposable_email_blocklist.conf') ? Array.from({ length: 80000 }, (_, i) => `entry-${i}.example`).join('\n') : publicSource(url), async () => assert.fail('must not write')), /ConfigMap size/);
 const account = await mkdtemp(join(tmpdir(), 'openfingerprint-sa-'));
 const realFetch = globalThis.fetch;
@@ -149,6 +163,13 @@ try {
         assert.equal(calls.length, created ? 2 : 1);
         if (created) assert.deepEqual([calls[1][0], calls[1][1], calls[1][5].metadata.name, calls[1][5].data['domains.json']], [base, 'POST', 'openfingerprint-domain-data', 'snapshot']);
     }
+    globalThis.fetch = async (url, options) => {
+        assert.deepEqual([url, options.method, options.body, options.headers['Content-Type']], ['https://10.43.0.1:443/api/v1/namespaces/openfingerprint/configmaps/openfingerprint-domain-data', 'GET', undefined, undefined]);
+        return Response.json({ data: { 'domains.json': '{"version":1}' } });
+    };
+    assert.deepEqual(await deployed('openfingerprint-domain-data', { dir: account, env }), { version: 1 });
+    globalThis.fetch = async () => new Response('{}', { status: 404 });
+    assert.equal(await deployed('openfingerprint-domain-data', { dir: account, env }), null);
     globalThis.fetch = async () => new Response('{}', { status: 403 });
     await assert.rejects(kubernetes('openfingerprint-domain-data', 'snapshot', { dir: account, env }), /HTTP 403/);
     await assert.rejects(kubernetes('openfingerprint-domain-data', 'snapshot', { dir: account, env: {} }), /Kubernetes pod/);
@@ -163,5 +184,10 @@ assert.deepEqual(
     derive({ xyz: { registration: '2.04' }, top: { registration: '1.63' }, com: { registration: '11.81' }, de: { registration: '2.90' }, io: { registration: '28.12' }, 'xn--p1ai': { registration: '1.00' }, 'co.uk': { registration: '1.00' }, bad: { registration: 'n/a' }, info: { registration: '3.60' }, uk: { registration: '0.00' } }),
     { cheap: ['top', 'xyz'], other: ['com', 'de', 'info', 'io', 'uk', 'xn--p1ai'] }
 );
+
+assert(moved("At review, the domain's MX routed to mx0.charter.net.", ['chr-east.mx.a.cloudfilter.net']));
+assert(!moved("At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com).", ['europe.mta.mail.yahoo.com.']));
+assert(!moved('At review, its MX routed to addy.io (mx1.4wrd.cc, the same mail server as mail.anonaddy.me).', ['mx2.4wrd.cc']));
+assert(!moved('The provider offers free subdomains.', ['mx.example']));
 
 console.log('Open-data updater normalization, monitored freshness, license guards, protected mail domains, ConfigMap publishing and atomic preservation checks passed.');
