@@ -235,7 +235,7 @@ async fn scope_configuration_is_validated_without_a_database() {
 async fn customer_scopes_isolate_exact_aliases_candidates_and_frozen_decisions() {
     let db = Database::new().await;
     let store = db.store("study");
-    store.migrate().await.unwrap();
+    store.migrate_to(2).await.unwrap();
     let observation = record();
     let legacy = store
         .resolve(None, "shared-identification", &observation)
@@ -317,7 +317,7 @@ async fn customer_scopes_isolate_exact_aliases_candidates_and_frozen_decisions()
 async fn exact_locale_partial_groups_isolation_and_persistent_aliases() {
     let db = Database::new().await;
     let store = db.store("study");
-    store.migrate().await.unwrap();
+    store.migrate_to(2).await.unwrap();
     let mut observation = record();
     let first = store.resolve(None, "first", &observation).await;
     assert_eq!(first.status, "resolved");
@@ -441,8 +441,8 @@ async fn migrations_preserve_ids_frozen_decisions_and_ambiguous_roots() {
     );
     let separate = store.resolve(None, "separate", &second).await;
     assert_ne!(first.visitor_id, separate.visitor_id);
-    store.migrate().await.unwrap();
-    store.migrate().await.unwrap();
+    store.migrate_to(2).await.unwrap();
+    store.migrate_to(2).await.unwrap();
     assert_eq!(
         store.resolve(None, "before-migration", &baseline).await,
         first
@@ -491,7 +491,10 @@ async fn migrations_preserve_ids_frozen_decisions_and_ambiguous_roots() {
         .unwrap();
     assert!(store.migrate().await.is_err());
     client
-        .execute("INSERT INTO of_migrations VALUES (3, 'future')", &[])
+        .execute(
+            "INSERT INTO of_migrations VALUES ($1, 'future')",
+            &[&(MIGRATIONS.len() as i32 + 1)],
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -502,6 +505,68 @@ async fn migrations_preserve_ids_frozen_decisions_and_ambiguous_roots() {
         store.resolve(None, "unsupported", &baseline).await.status,
         "unavailable"
     );
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn retiring_the_locale_rule_unmerges_its_aliases_and_keeps_exact_visitors() {
+    let db = Database::new().await;
+    let store = db.store("study");
+    store.migrate_to(2).await.unwrap();
+    let first = store.resolve(None, "first", &record()).await;
+    let mut locale = record();
+    change(
+        &mut locale,
+        "hints",
+        "locale",
+        "another browser in another locale",
+    );
+    let merged = store.resolve(None, "merged", &locale).await;
+    assert_eq!(merged.method.as_deref(), Some(LOCALE_RULE));
+    assert_eq!(merged.visitor_id, first.visitor_id);
+    let scoped = store.resolve(Some("customer-a"), "scoped", &record()).await;
+    let scoped_merge = store
+        .resolve(Some("customer-a"), "scoped-merge", &locale)
+        .await;
+    assert_eq!(scoped_merge.visitor_id, scoped.visitor_id);
+
+    store.migrate().await.unwrap();
+    let client = store.pool.get().await.unwrap();
+    let count = |sql: &'static str| {
+        let client = &client;
+        async move { client.query_one(sql, &[]).await.unwrap().get::<_, i64>(0) }
+    };
+    assert_eq!(count("SELECT count(*) FROM of_rule_indexes").await, 0);
+    assert_eq!(
+        count("SELECT count(*) FROM of_resolutions WHERE decision->>'method' = 'locale-v1'").await,
+        0
+    );
+    assert_eq!(count("SELECT count(*) FROM of_fingerprints").await, 2);
+
+    assert_eq!(store.resolve(None, "first", &record()).await, first);
+    let returning = store.resolve(None, "returning", &record()).await;
+    assert_eq!(returning.visitor_id, first.visitor_id);
+    assert_eq!(returning.method.as_deref(), Some("exact"));
+    assert_eq!(returning.rule_version, 3);
+    for (scope, id, merged_into) in [
+        (None, "merged", &first),
+        (Some("customer-a"), "scoped-merge", &scoped),
+    ] {
+        let split = store.resolve(scope, id, &locale).await;
+        assert_eq!(split.method.as_deref(), Some("new"));
+        assert_ne!(split.visitor_id, merged_into.visitor_id);
+        assert_eq!(
+            store.resolve(scope, "later", &locale).await.visitor_id,
+            split.visitor_id
+        );
+    }
+    let mut elsewhere = record();
+    change(&mut elsewhere, "hints", "locale", "a third locale");
+    let separate = store.resolve(None, "elsewhere", &elsewhere).await;
+    assert_eq!(separate.method.as_deref(), Some("new"));
+    assert_ne!(separate.visitor_id, first.visitor_id);
+    assert_eq!(count("SELECT count(*) FROM of_rule_indexes").await, 0);
     db.cleanup().await;
 }
 
@@ -527,7 +592,7 @@ async fn saturated_rule_indexes_abstain_and_inconsistent_references_are_unavaila
             "resolved"
         );
     }
-    store.migrate().await.unwrap();
+    store.migrate_to(2).await.unwrap();
     assert_eq!(
         store.resolve(None, "overflow", &record()).await.status,
         "ambiguous"
@@ -544,7 +609,7 @@ async fn saturated_rule_indexes_abstain_and_inconsistent_references_are_unavaila
 #[ignore = "requires disposable PostgreSQL"]
 async fn concurrent_replicas_and_lost_response_retries_converge() {
     let db = Database::new().await;
-    db.store("study").migrate().await.unwrap();
+    db.store("study").migrate_to(2).await.unwrap();
     let mut tasks = tokio::task::JoinSet::new();
     for index in 0..32 {
         let replica = db.store("study");
@@ -762,7 +827,7 @@ async fn independently_labelled_synthetic_cases_expose_splits_and_indistinguisha
             false_splits += usize::from(label == other_label && visitor != other_visitor);
         }
     }
-    assert_eq!((false_merges, false_splits), (2, 2));
+    assert_eq!((false_merges, false_splits), (1, 3));
     println!(
         "Synthetic observation-pair comparisons only: false merges={false_merges}, false splits={false_splits}; real-device cases=0"
     );
@@ -845,7 +910,7 @@ async fn deletion_endpoint_validates_before_touching_the_store() {
 async fn deleting_a_visitor_removes_it_from_its_customer_scope_only() {
     let db = Database::new().await;
     let store = db.store("study");
-    store.migrate().await.unwrap();
+    store.migrate_to(2).await.unwrap();
     let observation = record();
     let mut locale = record();
     change(&mut locale, "hints", "locale", "travel");

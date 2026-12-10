@@ -928,7 +928,8 @@ return no browser identity.
 Statuses include `resolved`, `insufficient_evidence`, `ambiguous`, `unavailable`,
 `namespace_mismatch`, `invalid_site`, `invalid_observation_time` and
 `expired_identification`; `invalid_evidence` is returned for rejected stored evidence.
-Methods are `new`, `exact` and `locale-v1`. These are categorical decisions, not
+Methods are `new` and `exact`; decisions made under `ruleVersion: 2` can also report
+`locale-v1`, a retired rule. These are categorical decisions, not
 confidence percentages or calibrated accuracy claims.
 
 #### Initial rules
@@ -945,11 +946,13 @@ user-agent classifier.
 
 1. An exact full SHA-256 match in the same deployment/customer partition, canonical origin and schema
    returns its existing visitor.
-2. Migration 002 adds `locale-v1`: all six rendering components and every hint except
-   `locale` must equal an immutable reference profile. All four complete identity
-   groups must match too, with the same schema and exclusions. This permits language
-   or time-zone changes, not arbitrary hardware, software or rendering changes.
-3. Candidate retrieval is an indexed composite-signature lookup capped at eight
+2. Migration 002 added `locale-v1`: all six rendering components and every hint except
+   `locale` had to equal an immutable reference profile. Migration 003 retires it. A
+   production comparison against an independent device identifier and separate
+   accounts showed it mostly joined different browsers whose hardware and software
+   were identical and whose language or time zone differed: the first such browser
+   claimed the signature, and every later lookalike in another locale became its alias.
+3. Under rule version 2, candidate retrieval is an indexed composite-signature lookup capped at eight
    visitors plus an overflow sentinel. Multiple candidates abstain; none is selected
    by score, ordering or group count. Existing exact mappings take precedence.
 4. Sufficient evidence without a qualifying candidate creates a visitor. Partial
@@ -958,12 +961,10 @@ user-agent classifier.
    new reference profiles. Existing visitors are never automatically merged, and
    a chain of small changes cannot expand the baseline.
 
-These groups are correlated, not independent votes. The locale rule is a narrow
-experimental policy, **not independently calibrated on real devices**. Identical
-non-locale evidence can belong to different browsers; the rule can then merge their
-observations. Even exact evidence cannot distinguish identical configurations.
-Browser updates and cumulative changes outside the rule can still split a returning
-browser. Neither a visitor ID nor absence of automation establishes trust.
+A tolerance rule needs evidence that it links one browser more often than it joins
+different ones before it ships: identity groups are correlated, not independent votes.
+Even exact evidence cannot distinguish identical configurations, and browser updates
+or other evidence changes split a returning browser. Neither a visitor ID nor absence of automation establishes trust.
 
 Automation, tampering, spoofing and behavior verdicts, network inputs, headers and
 JA4 never participate in matching. The SDK gains no probes, cache, cookies or stored
@@ -1099,6 +1100,12 @@ indexes from retained immutable reference hashes, **without assigning or merging
 An index may reference several existing visitors; that makes future fuzzy lookups
 ambiguous while their established exact mappings stay intact.
 
+Migration 003 retires `locale-v1`. It deletes the locale indexes, frozen `locale-v1`
+decisions and every exact alias that is not its visitor's own reference fingerprint;
+under rules 1 and 2 only `locale-v1` added such aliases. Browsers that `locale-v1`
+matched get a new visitor ID on their next check. Visitors, their reference
+fingerprints and IDs already returned to callers are unchanged.
+
 To add a rule, add a new numbered SQL migration and register it in `MIGRATIONS` in
 `src/visitor.rs`, implement its bounded comparison and locking, and extend the labelled
 regression cases. Derive new indexes only from available retained evidence; missing
@@ -1127,7 +1134,7 @@ node api/test-visitors.mjs
 ```
 
 Without that variable the runner explicitly reports a skip; CI supplies PostgreSQL.
-Tests cover exact repeats, locale changes, partial groups, incomplete evidence, site/
+Tests cover exact repeats, locale changes, retiring `locale-v1`, partial groups, incomplete evidence, site/
 namespace/customer-scope isolation, scoped defaults and required scopes, expired
 observations with persistent identities, concurrent replicas,
 frozen decisions, rule migration ambiguity, rollback/failure and REST/protobuf parity.
