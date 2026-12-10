@@ -19,8 +19,8 @@ build -f api/Dockerfile -t "$api"
 node api/test.mjs --image "$api"
 
 build --build-arg "API_IMAGE=$api" -f api/updater.Dockerfile -t "$updater"
-# A third-party source being down or stale is not an image defect; the updater keeps the
-# previous snapshot in production and the weekly refresh reports it.
+# A third-party source being down, stale or rate-limiting the runner is not an image defect;
+# the updaters keep previous evidence in production and the scheduled refreshes report it.
 status=0
 run -v "$out:/out" "$updater" --output /out/domains.json 2>"$out/updater.err" || status=$?
 cat "$out/updater.err" >&2
@@ -35,5 +35,11 @@ run --entrypoint /nodejs/bin/node -v "$out:/out" "$updater" /app/update-country-
 test -s "$out/country.mmdb"
 
 build -f api/Dockerfile --target network-updater -t "$network"
-run -v "$out:/out" "$network" --output /out/network.json
+status=0
+run -v "$out:/out" "$network" --output /out/network.json >"$out/network.log" 2>&1 || status=$?
+cat "$out/network.log"
+if [ "$status" != 0 ]; then
+    grep -q '^Network snapshot published atomically' "$out/network.log" || exit 1
+    echo "::warning::Network updater smoke test: some sources could not refresh; validating the partial snapshot"
+fi
 docker run --rm --read-only --network none --cap-drop=ALL -v "$out:/out:ro" "$api" --validate-network-data /out/network.json
