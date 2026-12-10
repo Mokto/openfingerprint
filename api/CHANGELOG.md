@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.4](https://github.com/Mokto/openfingerprint/compare/api-v0.26.3...api-v0.26.4) (2026-12-10)
+
+
+### Bug Fixes
+
+* **data:** keep unexpired sources when an upstream pauses and propose review renewals ([#163](https://github.com/Mokto/openfingerprint/issues/163)) ([2181d94](https://github.com/Mokto/openfingerprint/commit/2181d94e82f4cca02206d8e17c07ad9e8430b6fd))
+* **data:** refresh open domain snapshot (2026-12-07) ([#156](https://github.com/Mokto/openfingerprint/issues/156)) ([d974291](https://github.com/Mokto/openfingerprint/commit/d9742913501a4a828aca77516e1e0eace87252bf))
+
 ## [0.26.3](https://github.com/Mokto/openfingerprint/compare/api-v0.26.2...api-v0.26.3) (2026-12-10)
 
 
