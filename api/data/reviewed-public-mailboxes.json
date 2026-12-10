@@ -1,7 +1,7 @@
 {
   "license": "CC0-1.0",
-  "reviewed_at_unix": 1794081281,
-  "expires_at_unix": 1796673281,
+  "reviewed_at_unix": 1796909258,
+  "expires_at_unix": 1799501258,
   "entries": [
     {
       "domain": "gmail.com",
@@ -191,27 +191,27 @@
     {
       "domain": "yahoo.co.uk",
       "evidence_url": "https://help.yahoo.com/kb/SLN2153.html",
-      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (yahoodns.net) (mx-eu.mail.am0.yahoodns.net)."
+      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com)."
     },
     {
       "domain": "yahoo.fr",
       "evidence_url": "https://help.yahoo.com/kb/SLN2153.html",
-      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (yahoodns.net) (mx-eu.mail.am0.yahoodns.net)."
+      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com)."
     },
     {
       "domain": "yahoo.de",
       "evidence_url": "https://help.yahoo.com/kb/SLN2153.html",
-      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (yahoodns.net) (mx-eu.mail.am0.yahoodns.net)."
+      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com)."
     },
     {
       "domain": "yahoo.it",
       "evidence_url": "https://help.yahoo.com/kb/SLN2153.html",
-      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (yahoodns.net) (mx-eu.mail.am0.yahoodns.net)."
+      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com)."
     },
     {
       "domain": "yahoo.es",
       "evidence_url": "https://help.yahoo.com/kb/SLN2153.html",
-      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (yahoodns.net) (mx-eu.mail.am0.yahoodns.net)."
+      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com)."
     },
     {
       "domain": "yahoo.ca",
@@ -251,7 +251,7 @@
     {
       "domain": "yahoo.gr",
       "evidence_url": "https://help.yahoo.com/kb/SLN2153.html",
-      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (yahoodns.net) (mx-eu.mail.am0.yahoodns.net)."
+      "evidence": "Yahoo Mail offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Yahoo mail (europe.mta.mail.yahoo.com)."
     },
     {
       "domain": "aol.com",
@@ -596,12 +596,12 @@
     {
       "domain": "charter.net",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to mx0.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "spectrum.net",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to mx0.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "bresnan.net",
@@ -611,17 +611,17 @@
     {
       "domain": "twc.com",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to pkvw-mx.msg.pkvw.co.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "roadrunner.com",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to pkvw-mx.msg.pkvw.co.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "adelphia.net",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to pkvw-mx.msg.pkvw.co.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "brighthouse.com",
@@ -636,12 +636,12 @@
     {
       "domain": "nycap.rr.com",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to pkvw-mx.msg.pkvw.co.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "tampabay.rr.com",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to pkvw-mx.msg.pkvw.co.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "earthlink.net",
@@ -846,7 +846,7 @@
     {
       "domain": "westnet.com.au",
       "evidence_url": "https://help.westnet.com.au/westnet-email-messaging-company",
-      "evidence": "Westnet (TPG Telecom) offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to mx-10.au-east.atmailcloud.com."
+      "evidence": "Westnet (TPG Telecom) moved its customers' existing mailboxes on this domain to The Messaging Company in 2023 and no longer issues new addresses, so the remaining addresses still belong to unrelated people. At review, the domain's MX routed to The Messaging Company (mx-10.au-east.atmailcloud.com)."
     },
     {
       "domain": "xtra.co.nz",
@@ -1246,7 +1246,7 @@
     {
       "domain": "cfl.rr.com",
       "evidence_url": "https://www.spectrum.net/support/internet/email-settings",
-      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to pkvw-mx.msg.pkvw.co.charter.net."
+      "evidence": "Charter Spectrum offers personal mailboxes to the public or its subscribers on this domain, so its addresses belong to unrelated people. At review, the domain's MX routed to Charter's mail filter (chr-east.mx.a.cloudfilter.net)."
     },
     {
       "domain": "indy.rr.com",
