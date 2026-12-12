@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0](https://github.com/Mokto/openfingerprint/compare/api-v0.26.4...api-v1.0.0) (2026-12-12)
+
+
+### Features
+
+* declare the SDK, API and Helm chart stable under semantic versioning ([#164](https://github.com/Mokto/openfingerprint/issues/164)) ([c4991d2](https://github.com/Mokto/openfingerprint/commit/c4991d225e71a74f980e7346ff5b12a4a54e1a35))
+
 ## [0.26.4](https://github.com/Mokto/openfingerprint/compare/api-v0.26.3...api-v0.26.4) (2026-12-10)
 
 
