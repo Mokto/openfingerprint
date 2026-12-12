@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-OpenFingerprint is an experimental browser-signal SDK and a self-hosted check API. It collects pseudonymous browser evidence for application security; it does not prove physical-device identity, attest browser execution or establish Fingerprint Pro accuracy.
+OpenFingerprint is a browser-signal SDK and a self-hosted check API. It collects pseudonymous browser evidence for application security; it does not prove physical-device identity, attest browser execution or establish Fingerprint Pro accuracy.
 
 - `sdk/` is the TypeScript browser package, published as `@openfingerprint/sdk`. It collects rendering probes and environment hints, hashes identity locally with Web Crypto, reports automation, tampering and spoofing observations separately, and `identify()` posts the evidence to the API.
 - `api/` is a Rust service using Axum and Tokio with two listeners. The public, TLS-terminating identify listener (`POST /v1/identify`, mandatory) receives evidence from browsers and records their headers and JA4 TLS fingerprint. The internal listener (`POST /v1/check` and gRPC/Connect) has no authentication and must stay on a private network; it evaluates identifications by ID and provides domain and IP intelligence. Redis holds cached RDAP registry answers, hour-long identifications and their lookup markers. Optional PostgreSQL-backed reconciliation retains visitor IDs, exact aliases and reference hashes until explicit deletion.
@@ -51,6 +51,7 @@ OpenFingerprint is an experimental browser-signal SDK and a self-hosted check AP
 - For dataset sources, matching, licensing or refresh, read the [data guide](api/data/README.md).
 - For deployment, network policy or monitoring, read the [Helm guide](api/chart/README.md).
 - For publishing changes, read [Releases](README.md#releases). The SDK and API release independently through Release Please.
+- When a change matches a major-release item in [Versioning](README.md#versioning), mark its commit breaking (`feat!:` or a `BREAKING CHANGE:` footer): Release Please derives the version from commit types, so an unmarked break ships as a minor or patch.
 
 ## Preserve the boundaries
 
