@@ -1,4 +1,4 @@
-# Experimental Rust check API
+# Rust check API
 
 Documentation: [openfingerprint.com/docs/api](https://openfingerprint.com/docs/api)
 
@@ -1353,5 +1353,6 @@ images or duplicating runs on branch pushes. Release Please explicitly dispatche
 the same checks for its bot-created release PRs. After an API release, the image
 workflow builds and smoke-tests AMD64/ARM64 natively before publishing and creating
 the multi-architecture manifest. No visitor-store migration is needed; a refreshed
-public snapshot can be mounted read-only without rebuilding the image. The API remains experimental: add deployment-wide abuse protection,
-access control and operational/privacy review before relying on it.
+public snapshot can be mounted read-only without rebuilding the image. Before relying on
+the API, add deployment-wide abuse protection, access control and operational/privacy
+review. What each release may change is listed in [Versioning](../README.md#versioning).

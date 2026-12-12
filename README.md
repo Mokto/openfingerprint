@@ -1,6 +1,6 @@
 # OpenFingerprint
 
-A browser-signal SDK and an optional, experimental Rust check API. The code is MIT
+A browser-signal SDK and an optional Rust check API. The code is MIT
 licensed and released independently; [datasets](api/data/README.md) retain their
 own licenses. Documentation: [openfingerprint.com/docs](https://openfingerprint.com/docs).
 
@@ -43,7 +43,7 @@ classification remains unknown. The API does not run browser probes; the SDK col
 them and posts them to it. See the [data guide](api/data/README.md) for
 sources, licensing and refresh without image rebuilds.
 
-**Experimental:** a profile hash is not proof of physical-device identity. Devices
+**Limits:** a profile hash is not proof of physical-device identity. Devices
 can collide; settings, updates and missing signals can split repeat visits.
 Identification accuracy comparable to FingerprintJS has not been established.
 Hashes are pseudonymous, not anonymous. Review each component's privacy and
@@ -88,6 +88,38 @@ The API owns its Cargo package, Dockerfile, HTTP self-check and data updater in 
 API checks require Rust and Node but no JavaScript dependencies or cloud account.
 Visitor integration checks additionally require a disposable PostgreSQL database; CI supplies one.
 See the [API guide](api/README.md) for configuration and containers.
+
+## Versioning
+
+The SDK, the API and its Helm chart follow [semantic versioning](https://semver.org)
+from 1.0.0. The SDK and API are versioned independently; the chart carries the API's
+version. Versions describe interfaces, not identification accuracy: see the limits above.
+
+Only a major release can:
+
+- remove or change anything the SDK exports, or the shape of what `collect()`,
+  `identify()` and `watch()` return;
+- change the bytes a healthy browser's identity hashes are computed from, or a hash
+  domain, since every visitor would get a new ID;
+- remove or change a field, value, status or error of `/v1/identify`, `/v1/check` or
+  `/v1/visitors/delete`, or of the [`openfingerprint.proto`](api/proto/openfingerprint.proto)
+  service;
+- stop accepting evidence that an SDK of the same major version sends;
+- rename or remove an environment variable, command-line flag or chart value.
+
+A minor release can add exports, options, probes, evidence versions, response fields,
+checks, routes and chart values. Callers must ignore response fields they don't know.
+A minor release can also add, change or retire a visitor-matching rule through a
+forward-only [visitor-store migration](api/README.md#forward-migrations-and-later-rules);
+its changelog says which visitors get a new ID, and an older API binary can't issue
+visitor IDs against a migrated database, so roll forward rather than back. An SDK
+release that emits a new evidence version names the API release that accepts it:
+upgrade the API first.
+
+A patch release fixes bugs without changing the above, including collection fixes that
+leave healthy browsers' hashes byte-identical. Domain and network verdicts change
+whenever their datasets refresh, with or without a release. Log and error text, metric names, Redis and PostgreSQL
+layouts (handled by migrations) and the `evaluation/` tools are not covered.
 
 ## Releases
 

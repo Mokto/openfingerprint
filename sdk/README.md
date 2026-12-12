@@ -12,7 +12,7 @@ observes the request itself (headers and TLS handshake), and returns an
 identifications for an hour. Optional server-side [visitor reconciliation](../api/README.md#visitor-reconciliation)
 adds a separate, durable `visitorId` to backend checks without changing `identify()` or browser storage.
 
-**Experimental:** a profile hash is not proof of physical-device identity. Different
+**Limits:** a profile hash is not proof of physical-device identity. Different
 devices can collide; settings, updates and missing signals can split repeat visits.
 Identification accuracy comparable to FingerprintJS has not been established.
 
@@ -338,6 +338,7 @@ Hash domains (`stealth-agent:1`, `stealth-core:1`) and the optional marker
 namespace (`stealth:`) intentionally retain their original `stealth` spelling.
 Renaming the project must not silently change existing IDs or markers. Compare IDs
 only within the same schema; any change to identity inputs requires versioning.
+What each release may change is listed in [Versioning](../README.md#versioning).
 
 ## Tests and reference comparison
 
