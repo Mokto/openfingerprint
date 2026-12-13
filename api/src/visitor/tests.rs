@@ -96,7 +96,153 @@ pub(crate) fn record() -> crate::identify::Record {
         origin: "https://app.example.test".into(),
         namespace: Some("study".into()),
         created_at_ms: crate::check::tests::now_ms(),
+        browser_tokens: Vec::new(),
     }
+}
+
+fn with_tokens(mut record: crate::identify::Record, tokens: &[&str]) -> crate::identify::Record {
+    record.browser_tokens = tokens
+        .iter()
+        .map(|token| crate::identify::browser_token_hash(&record.origin, token))
+        .collect();
+    record
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn browser_tokens_keep_a_drifted_browser_without_joining_visitors() {
+    let db = Database::new().await;
+    let store = db.store("study");
+    store.migrate_to(3).await.unwrap();
+    let mut drifted = record();
+    change(&mut drifted, "components", "canvas", "a browser update");
+    let before = store
+        .resolve(None, "before", &with_tokens(record(), &["token-a"]))
+        .await;
+    assert_eq!(before.method.as_deref(), Some("new"));
+    let ignored = store
+        .resolve(None, "ignored", &with_tokens(drifted.clone(), &["token-a"]))
+        .await;
+    assert_eq!(
+        ignored.method.as_deref(),
+        Some("new"),
+        "rule 3 has no tokens"
+    );
+    assert_eq!(ignored.rule_version, 3);
+
+    store.migrate().await.unwrap();
+    let first = store
+        .resolve(None, "first", &with_tokens(record(), &["token-a"]))
+        .await;
+    assert_eq!(
+        (
+            first.method.as_deref(),
+            first.visitor_id.as_ref(),
+            first.rule_version
+        ),
+        (Some("exact"), before.visitor_id.as_ref(), 4)
+    );
+    let mut later = drifted.clone();
+    change(&mut later, "hints", "browser", "a newer version");
+    let linked = store
+        .resolve(None, "linked", &with_tokens(later.clone(), &["token-a"]))
+        .await;
+    assert_eq!(linked.method.as_deref(), Some(BROWSER_TOKEN_RULE));
+    assert_eq!(linked.visitor_id, first.visitor_id);
+    let alias = store.resolve(None, "alias", &later).await;
+    assert_eq!(
+        (alias.method.as_deref(), alias.visitor_id.as_ref()),
+        (Some("exact"), first.visitor_id.as_ref()),
+        "the drifted fingerprint now matches without the token"
+    );
+
+    let other_site = {
+        let mut other = with_tokens(later.clone(), &["token-a"]);
+        other.origin = "https://other.example.test".into();
+        other
+    };
+    let elsewhere = store.resolve(None, "elsewhere", &other_site).await;
+    assert_eq!(elsewhere.method.as_deref(), Some("new"));
+    let scoped = store
+        .resolve(
+            Some("customer-a"),
+            "scoped",
+            &with_tokens(later.clone(), &["token-a"]),
+        )
+        .await;
+    assert_eq!(scoped.method.as_deref(), Some("new"));
+
+    let mut lookalike = record();
+    change(&mut lookalike, "components", "gpu", "another machine");
+    let owner = store
+        .resolve(None, "owner", &with_tokens(lookalike.clone(), &["token-b"]))
+        .await;
+    assert_eq!(owner.method.as_deref(), Some("new"));
+    let token_wins = store
+        .resolve(None, "token-wins", &with_tokens(record(), &["token-b"]))
+        .await;
+    assert_eq!(token_wins.method.as_deref(), Some(BROWSER_TOKEN_RULE));
+    assert_eq!(token_wins.visitor_id, owner.visitor_id);
+    assert_eq!(
+        store
+            .resolve(None, "still-first", &record())
+            .await
+            .visitor_id,
+        first.visitor_id,
+        "a token never moves a fingerprint another visitor owns"
+    );
+
+    let both = store
+        .resolve(
+            None,
+            "both",
+            &with_tokens(drifted.clone(), &["token-a", "token-b"]),
+        )
+        .await;
+    assert_eq!((both.status.as_str(), both.visitor_id), ("ambiguous", None));
+    let adopted = store
+        .resolve(
+            None,
+            "adopted",
+            &with_tokens(later.clone(), &["token-a", "token-c"]),
+        )
+        .await;
+    assert_eq!(adopted.visitor_id, first.visitor_id);
+    let mut unrelated = record();
+    change(&mut unrelated, "components", "fonts", "a reinstall");
+    assert_eq!(
+        store
+            .resolve(None, "token-c", &with_tokens(unrelated, &["token-c"]))
+            .await
+            .visitor_id,
+        first.visitor_id,
+        "an unknown token sent beside a known one joins its visitor"
+    );
+
+    let mut fresh = record();
+    change(&mut fresh, "components", "audio", "a fresh browser");
+    let incomplete = {
+        let mut r = with_tokens(fresh.clone(), &["token-a"]);
+        r.evidence["components"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gpu");
+        r
+    };
+    assert_eq!(
+        store.resolve(None, "incomplete", &incomplete).await.status,
+        "insufficient_evidence",
+        "a token never stands in for evidence"
+    );
+
+    let visitor = first.visitor_id.clone().unwrap();
+    assert_eq!(store.delete_visitor(None, &visitor).await, Ok(true));
+    let after = store
+        .resolve(None, "after-delete", &with_tokens(fresh, &["token-a"]))
+        .await;
+    assert_eq!(after.method.as_deref(), Some("new"));
+    assert_ne!(after.visitor_id, first.visitor_id);
+    db.cleanup().await;
 }
 
 fn rehash(evidence: &mut Value) {
@@ -531,7 +677,7 @@ async fn retiring_the_locale_rule_unmerges_its_aliases_and_keeps_exact_visitors(
         .await;
     assert_eq!(scoped_merge.visitor_id, scoped.visitor_id);
 
-    store.migrate().await.unwrap();
+    store.migrate_to(3).await.unwrap();
     let client = store.pool.get().await.unwrap();
     let count = |sql: &'static str| {
         let client = &client;

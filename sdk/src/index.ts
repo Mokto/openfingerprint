@@ -524,6 +524,12 @@ export interface Options {
 export interface IdentifyOptions extends Options {
 	/** The API's public identify URL, for example `https://identify.example.com/v1/identify`. */
 	endpoint: string;
+	/**
+	 * Keep a random browser token, in a cookie on the identify endpoint's domain and in this
+	 * site's `localStorage`, so the API can recognize the browser after its fingerprint changes.
+	 * Defaults to true; set false where storing an identifier needs consent you don't have.
+	 */
+	persist?: boolean;
 }
 export interface Identification {
 	/** Send this to your backend, which passes it to the API's internal `/v1/check`; null if posting failed. */
@@ -547,6 +553,8 @@ export interface Result {
 }
 
 const POST_TIMEOUT_MS = 3000;
+const TOKEN_KEY = 'openfingerprint:browser-token';
+const TOKEN = /^[A-Za-z0-9_-]{22}$/;
 
 /**
  * Collects in this browser and posts the evidence to the API's public identify listener,
@@ -554,22 +562,45 @@ const POST_TIMEOUT_MS = 3000;
  * fails; never rejects except for invalid options.
  */
 export async function identify(options: IdentifyOptions): Promise<Identification> {
-	const { endpoint, ...rest } = options ?? ({} as IdentifyOptions);
+	const { endpoint, persist = true, ...rest } = options ?? ({} as IdentifyOptions);
 	if (typeof endpoint !== 'string' || !/^https?:\/\/[^/]/.test(endpoint))
 		throw new TypeError('endpoint must be an http(s) URL');
 	const result = await collect(rest);
+	let stored: string | null = null;
+	try {
+		if (persist) stored = localStorage.getItem(TOKEN_KEY);
+	} catch {
+		// Storage can be blocked; the cookie may still work.
+	}
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), POST_TIMEOUT_MS);
-	try {
-		const response = await fetch(endpoint, {
+	const post = (credentials: RequestCredentials, browserToken?: string) =>
+		fetch(endpoint, {
 			method: 'POST',
 			// text/plain keeps this a simple CORS request, without a preflight round trip.
 			headers: { 'content-type': 'text/plain' },
-			body: JSON.stringify(result),
-			credentials: 'omit',
+			body: JSON.stringify(browserToken ? { ...result, browserToken } : result),
+			credentials,
 			signal: controller.signal
 		});
-		const { identificationId } = response.ok ? await response.json() : {};
+	try {
+		let response: Response;
+		if (!persist) response = await post('omit');
+		else
+			try {
+				response = await post('include', stored && TOKEN.test(stored) ? stored : undefined);
+			} catch (error) {
+				// An API older than 1.1 refuses credentials and the token field.
+				if (controller.signal.aborted) throw error;
+				response = await post('omit');
+			}
+		const { identificationId, browserToken } = response.ok ? await response.json() : {};
+		if (persist && typeof browserToken === 'string' && TOKEN.test(browserToken))
+			try {
+				localStorage.setItem(TOKEN_KEY, browserToken);
+			} catch {
+				// Storage can be blocked or full.
+			}
 		return {
 			identificationId:
 				typeof identificationId === 'string' && /^[A-Za-z0-9_-]{22}$/.test(identificationId)

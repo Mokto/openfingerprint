@@ -44,6 +44,9 @@ const MAX_HANDSHAKES: usize = 1024;
 const MAX_RECORD: usize = 5 + 16384 + 2048;
 const CERT_RELOAD: Duration = Duration::from_secs(300);
 const DEFAULT_PER_MINUTE: u32 = 60;
+const BROWSER_TOKEN_COOKIE: &str = "__Host-openfingerprint";
+// 400 days, the longest lifetime Chromium keeps.
+const BROWSER_TOKEN_MAX_AGE: u32 = 34_560_000;
 
 const RESULTS: [&str; 5] = [
     "stored",
@@ -112,7 +115,7 @@ pub fn metrics() -> String {
 }
 
 /// The browser's evidence and what the API saw of its request.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub evidence: serde_json::Value,
@@ -122,6 +125,28 @@ pub struct Record {
     pub created_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// `browser_token_hash` of the browser's stored tokens, cookie first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub browser_tokens: Vec<String>,
+}
+
+/// Salted with the page origin, so one browser's token hashes differently on every site.
+pub fn browser_token_hash(origin: &str, token: &str) -> String {
+    crate::check::sha256(
+        &serde_json::json!(["openfingerprint:browser-token:v1", origin, token]).to_string(),
+    )
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == BROWSER_TOKEN_COOKIE)
+        .map(|(_, value)| value)
+        .filter(|value| valid_id(value))
 }
 
 pub struct Identifications {
@@ -620,6 +645,10 @@ fn cors(origin: &str, mut response: Response) -> Response {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
     }
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+        HeaderValue::from_static("true"),
+    );
     response
 }
 
@@ -678,7 +707,12 @@ async fn create(
             ),
         );
     }
-    let evidence: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let mut evidence: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let stored = evidence
+        .as_object_mut()
+        .and_then(|evidence| evidence.remove("browserToken"))
+        .and_then(|token| token.as_str().map(str::to_owned))
+        .filter(|token| valid_id(token));
     let observed = observed_headers(&headers);
     if !crate::check::check_evidence(evidence.clone(), Some(&observed), Some(peer.ja4.as_deref()))
         .is_valid()
@@ -688,11 +722,28 @@ async fn create(
             refuse(StatusCode::BAD_REQUEST, "invalid_evidence", "invalid"),
         );
     }
+    let cookie = cookie_token(&headers).map(str::to_owned);
+    let Some(token) = cookie.clone().or_else(|| stored.clone()).or_else(new_id) else {
+        return cors(
+            origin,
+            refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identify_unavailable",
+                "error",
+            ),
+        );
+    };
+    let origin_key = origin.to_ascii_lowercase();
+    let mut browser_tokens = vec![browser_token_hash(&origin_key, &token)];
+    if let Some(stored) = stored.filter(|stored| *stored != token) {
+        browser_tokens.push(browser_token_hash(&origin_key, &stored));
+    }
     let record = Record {
         evidence,
         headers: observed,
         ja4: peer.ja4.clone(),
-        origin: origin.to_ascii_lowercase(),
+        origin: origin_key,
+        browser_tokens,
         created_at_ms: now_ms(),
         namespace: identify
             .state
@@ -740,10 +791,14 @@ async fn create(
         },
     };
     count(&CLIENT_COUNTS, &CLIENTS, client);
-    cors(
-        origin,
-        Json(serde_json::json!({ "identificationId": id })).into_response(),
-    )
+    let mut response =
+        Json(serde_json::json!({ "identificationId": id, "browserToken": token })).into_response();
+    if let Ok(cookie) = HeaderValue::from_str(&format!(
+        "{BROWSER_TOKEN_COOKIE}={token}; Max-Age={BROWSER_TOKEN_MAX_AGE}; Path=/; Secure; HttpOnly; SameSite=Lax"
+    )) {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    cors(origin, response)
 }
 
 async fn preflight(State(identify): State<Arc<Identify>>, headers: HeaderMap) -> Response {

@@ -44,13 +44,15 @@ hashes of registered domains, identifications keyed by a SHA-256 hash of their I
 hour, and lookup markers for `replayed`, also hashed and expiring with the
 identification. None stores an account, address or IP; an identification holds the
 browser's evidence, its `User-Agent`, `Accept-Language` and `Sec-CH-UA*` headers, its JA4
-TLS fingerprint and the page origin. Request evidence is not logged.
+TLS fingerprint, the page origin and salted hashes of its [browser tokens](#browser-tokens).
+Request evidence is not logged.
 Outbound traffic consists of MX DNS queries, at most one RDAP
 request to the domain's registry per uncached check, Redis commands and, only when
 `SENTRY_DSN` is set, error reports to Sentry.
 Country and network lookups use local datasets only. Their separate updaters
 download public datasets without receiving checked IPs or application credentials.
-Responses have `Cache-Control: no-store` and set no cookies. Domain/IP inputs are
+Responses have `Cache-Control: no-store`. Only `/v1/identify` sets a cookie, the browser
+token. Domain/IP inputs are
 not echoed in responses. Checks never infer an IP from the connection or forwarded headers:
 only an `ip` your backend passes is evaluated. Identification-only calls do not run domain/IP checks.
 
@@ -183,9 +185,14 @@ The SDK's `identify({ endpoint })` posts its evidence here as JSON in a `text/pl
    and the evidence's validity;
 2. reads the JA4 fingerprint of the TLS ClientHello and the `User-Agent`,
    `Accept-Language` and `Sec-CH-UA*` headers of the request;
-3. stores them with the evidence and the page origin for one hour under a random
-   128-bit ID, and answers `{"identificationId":"<22 characters>"}` with
-   `Access-Control-Allow-Origin`.
+3. stores them with the evidence, the page origin and hashes of the
+   [browser token](#browser-tokens) for one hour under a random 128-bit ID, and answers
+   `{"identificationId":"<22 characters>","browserToken":"<22 characters>"}` with
+   `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials: true` and the token
+   cookie.
+
+The body may carry `browserToken`, the SDK's stored copy; it is removed before the evidence
+is validated or stored, and any other unknown field is still `invalid_evidence`.
 
 Errors are `{"error":"<reason>"}`: 403 `origin_not_allowed`, 400 `invalid_evidence`,
 429 `rate_limited` and 503 `identify_unavailable` (Redis could not store it); the SDK
@@ -928,8 +935,8 @@ return no browser identity.
 Statuses include `resolved`, `insufficient_evidence`, `ambiguous`, `unavailable`,
 `namespace_mismatch`, `invalid_site`, `invalid_observation_time` and
 `expired_identification`; `invalid_evidence` is returned for rejected stored evidence.
-Methods are `new` and `exact`; decisions made under `ruleVersion: 2` can also report
-`locale-v1`, a retired rule. These are categorical decisions, not
+Methods are `new`, `exact` and, from `ruleVersion: 4`, `browser-token`; decisions made
+under `ruleVersion: 2` can also report `locale-v1`, a retired rule. These are categorical decisions, not
 confidence percentages or calibrated accuracy claims.
 
 #### Initial rules
@@ -955,9 +962,14 @@ user-agent classifier.
 3. Under rule version 2, candidate retrieval is an indexed composite-signature lookup capped at eight
    visitors plus an overflow sentinel. Multiple candidates abstain; none is selected
    by score, ordering or group count. Existing exact mappings take precedence.
-4. Sufficient evidence without a qualifying candidate creates a visitor. Partial
+4. Migration 004 adds [browser tokens](#browser-tokens): from rule version 4, a token
+   already linked to a visitor returns that visitor, with method `browser-token` when the
+   fingerprint alone would not have. It takes precedence over an exact match to another
+   visitor, but never moves that fingerprint. Tokens linked to different visitors abstain
+   as `ambiguous`. A token never replaces evidence: rule 1's requirements still apply.
+5. Sufficient evidence without a qualifying candidate creates a visitor. Partial
    groups and core-only matches never authorize reconciliation.
-5. Accepted changed fingerprints become permanent exact aliases. They do not become
+6. Accepted changed fingerprints become permanent exact aliases. They do not become
    new reference profiles. Existing visitors are never automatically merged, and
    a chain of small changes cannot expand the baseline.
 
@@ -967,8 +979,32 @@ Even exact evidence cannot distinguish identical configurations, and browser upd
 or other evidence changes split a returning browser. Neither a visitor ID nor absence of automation establishes trust.
 
 Automation, tampering, spoofing and behavior verdicts, network inputs, headers and
-JA4 never participate in matching. The SDK gains no probes, cache, cookies or stored
-identity; `identify()` still returns only `{ identificationId }`.
+JA4 never participate in matching. `identify()` still returns only `{ identificationId }`.
+
+#### Browser tokens
+
+A browser update or a changed setting gives a returning browser a new fingerprint, and no
+tolerance rule tells that apart from a lookalike machine without joining different
+browsers as often. A production comparison against an independent device identifier
+found that a random per-browser value stored on the site kept the visitor on most
+returns that exact matching split, without joining browsers that identifier kept apart.
+
+The identify listener issues a random 128-bit token in the `__Host-openfingerprint` cookie
+(`HttpOnly; Secure; SameSite=Lax; Path=/`, 400 days) and in its response, which the SDK
+keeps in `localStorage`. It reuses the cookie's token, or else the body's copy, or else
+issues a new one, and resends the cookie each time. `SameSite=Lax` means browsers send the
+cookie only when the listener is on the page's own site, such as a customer subdomain;
+other sites can neither send it nor read it back, and across sites only the
+`localStorage` copy works. With `OPENFINGERPRINT_IDENTIFY_ORIGINS=*`, any page can obtain
+a fresh token, never another site's.
+
+The listener stores, and PostgreSQL keeps, only SHA-256 hashes of the token salted with
+the page origin, so one browser's token hashes differently on every site. A decision
+links each of the observation's token hashes that is still free to the visitor it
+returns, in the same partition and site; a hash already linked stays with its visitor.
+A token is a bearer value: anyone who copies it from the browser (or its site's scripts)
+is matched to that visitor, as anyone who reproduces the evidence would be. The SDK's
+`persist: false` sends no cookie and keeps no copy.
 
 #### Customer scopes
 
@@ -1025,7 +1061,8 @@ The internal listener must remain private; required-scope mode is not authentica
 `replayed` remains an observation-wide lookup signal, not a per-customer visitor key.
 
 PostgreSQL retains visitor references, original component/hint and group hashes,
-exclusion/schema metadata, exact aliases and migration history until explicit deletion.
+exclusion/schema metadata, exact aliases, browser token hashes and migration history until
+explicit deletion.
 There is no 30-day rotation or inactivity expiry. No IP, raw header, raw probe, JA4,
 account, email or behavioral history is copied into this store. Hashes remain
 pseudonymous data, including low-entropy values that can be guessed.
@@ -1065,7 +1102,7 @@ COMMIT;
 
 This removes both legacy and scoped data for the deployment. For one customer only,
 compute its exact partition key as described above and delete by equality instead.
-Visitor deletion cascades to exact aliases and rule indexes. Coordinate deletion with
+Visitor deletion cascades to exact aliases, rule indexes and browser tokens. Coordinate deletion with
 writers and backup retention; ongoing traffic can create new identities. There is no
 account-linking endpoint.
 
@@ -1076,7 +1113,7 @@ POST /v1/visitors/delete
 {"visitorId":"<visitor ID>","visitorScope":"customer-account-id"}
 ```
 
-It removes that visitor, its exact aliases, rule indexes and any unexpired frozen decision
+It removes that visitor, its exact aliases, rule indexes, browser tokens and any unexpired frozen decision
 that returns it, in a single transaction, and answers `{"deleted":true}`, or
 `{"deleted":false}` when the partition has no such visitor (so repeating it is safe).
 `visitorScope` selects the partition exactly as in `/v1/check`, is required when
@@ -1106,6 +1143,10 @@ under rules 1 and 2 only `locale-v1` added such aliases. Browsers that `locale-v
 matched get a new visitor ID on their next check. Visitors, their reference
 fingerprints and IDs already returned to callers are unchanged.
 
+Migration 004 adds the `of_browser_tokens` table and changes no existing row. Tokens start
+linking when the next observation of a visitor carries one, so the first visit after the
+upgrade matches as before.
+
 To add a rule, add a new numbered SQL migration and register it in `MIGRATIONS` in
 `src/visitor.rs`, implement its bounded comparison and locking, and extend the labelled
 regression cases. Derive new indexes only from available retained evidence; missing
@@ -1134,7 +1175,7 @@ node api/test-visitors.mjs
 ```
 
 Without that variable the runner explicitly reports a skip; CI supplies PostgreSQL.
-Tests cover exact repeats, locale changes, retiring `locale-v1`, partial groups, incomplete evidence, site/
+Tests cover exact repeats, locale changes, retiring `locale-v1`, browser tokens, partial groups, incomplete evidence, site/
 namespace/customer-scope isolation, scoped defaults and required scopes, expired
 observations with persistent identities, concurrent replicas,
 frozen decisions, rule migration ambiguity, rollback/failure and REST/protobuf parity.

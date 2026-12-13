@@ -139,6 +139,7 @@ try {
 	assert.equal(preflight.headers['access-control-allow-origin'], 'https://app.example.test');
 	assert.equal(preflight.headers['access-control-allow-methods'], 'POST');
 	assert.equal(preflight.headers.vary, 'Origin');
+	assert.equal(preflight.headers['access-control-allow-credentials'], 'true');
 	assert.equal((await post('', { origin: 'https://evil.test' }, 'OPTIONS')).status, 403);
 
 	phase = 'an identification stores what the listener observed and /v1/check evaluates it';
@@ -149,7 +150,7 @@ try {
 	assert.match(identificationId, /^[A-Za-z0-9_-]{22}$/);
 	assert.deepEqual([...store.keys()].filter((k) => k.startsWith('openfingerprint:identification:')).map((k) => /^openfingerprint:identification:v1:[0-9a-f]{64}$/.test(k)), [true]);
 	const stored = JSON.parse([...store.values()][0]);
-	assert.deepEqual(Object.keys(stored).sort(), ['createdAtMs', 'evidence', 'headers', 'ja4', 'origin']);
+	assert.deepEqual(Object.keys(stored).sort(), ['browserTokens', 'createdAtMs', 'evidence', 'headers', 'ja4', 'origin']);
 	assert.deepEqual(stored.headers, { userAgent: chrome, acceptLanguage: 'en-US,en;q=0.9' });
 	const detail = (await check({ identificationId, detail: true })).body.identification;
 	assert.equal(detail.status, 'ok');
@@ -248,6 +249,39 @@ try {
 	assert.equal(await metric(observation('missing', 'unknown')), 2);
 
 	assert.deepEqual(await Promise.all(['true', 'false', 'unknown'].map(result => metric(flagMetric(result)))), flagTotals, 'invalid reports and failed stores do not count flags');
+
+	phase = 'browser tokens: a same-site HttpOnly cookie, a body copy, and only salted hashes stored';
+	const tokenHash = (token) => digest(JSON.stringify(['openfingerprint:browser-token:v1', 'https://app.example.test', token]));
+	const identifyWith = async ({ cookie, bodyToken }) => {
+		const before = new Set(store.keys());
+		const body = bodyToken === undefined ? evidence() : JSON.stringify({ ...JSON.parse(evidence()), browserToken: bodyToken });
+		const response = await post(body, cookie ? { ...allowed, cookie } : allowed);
+		assert.equal(response.status, 200, response.text);
+		const key = [...store.keys()].find((k) => !before.has(k));
+		return { response, body: JSON.parse(response.text), record: JSON.parse(store.get(key)) };
+	};
+	const issued = await identifyWith({});
+	const token = issued.body.browserToken;
+	assert.match(token, /^[A-Za-z0-9_-]{22}$/);
+	assert.deepEqual(issued.response.headers['set-cookie'], [
+		`__Host-openfingerprint=${token}; Max-Age=34560000; Path=/; Secure; HttpOnly; SameSite=Lax`
+	]);
+	assert.equal(issued.response.headers['access-control-allow-credentials'], 'true');
+	assert.deepEqual(issued.record.browserTokens, [tokenHash(token)]);
+	assert(!JSON.stringify(issued.record).includes(token), 'the raw token is never stored');
+	const fromStorage = await identifyWith({ bodyToken: 'StoredInLocalStorage00' });
+	assert.equal(fromStorage.body.browserToken, 'StoredInLocalStorage00', 'the storage copy restores a lost cookie');
+	assert.deepEqual(fromStorage.record.browserTokens, [tokenHash('StoredInLocalStorage00')]);
+	assert(!('browserToken' in fromStorage.record.evidence), 'the token is not evidence');
+	const both = await identifyWith({ cookie: `other=1; __Host-openfingerprint=${token}`, bodyToken: 'StoredInLocalStorage00' });
+	assert.equal(both.body.browserToken, token, 'the cookie wins and the SDK overwrites its copy');
+	assert.deepEqual(both.record.browserTokens, [tokenHash(token), tokenHash('StoredInLocalStorage00')]);
+	const same = await identifyWith({ cookie: `__Host-openfingerprint=${token}`, bodyToken: token });
+	assert.deepEqual(same.record.browserTokens, [tokenHash(token)]);
+	const malformed = await identifyWith({ cookie: '__Host-openfingerprint=short', bodyToken: 42 });
+	assert.notEqual(malformed.body.browserToken, token);
+	assert.match(malformed.body.browserToken, /^[A-Za-z0-9_-]{22}$/, 'malformed tokens are replaced');
+	assert.equal((await post(JSON.stringify({ ...JSON.parse(evidence()), unknownField: 1 }), allowed)).status, 400, 'other unknown fields are still invalid evidence');
 
 	phase = 'rate limit and metrics';
 	const consumed = (await Promise.all(['stored', 'invalid', 'error'].map(result => metric(`openfingerprint_identifications_total{result="${result}"}`)))).reduce((a, b) => a + b, 0);
