@@ -799,6 +799,9 @@ pub async fn bind(
             }
         });
     }
+    // ponytail: rustls 0.23.48 deprecates ring's provider (no post-quantum key exchange).
+    // Upgrade path: move every rustls user here to aws-lc-rs and drop the `ring` features.
+    #[allow(deprecated)]
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
