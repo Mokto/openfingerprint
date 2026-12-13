@@ -567,11 +567,21 @@ export async function identify(options: IdentifyOptions): Promise<Identification
 		throw new TypeError('endpoint must be an http(s) URL');
 	const result = await collect(rest);
 	let stored: string | null = null;
-	try {
-		if (persist) stored = localStorage.getItem(TOKEN_KEY);
-	} catch {
-		// Storage can be blocked; the cookie may still work.
-	}
+	if (persist)
+		try {
+			stored = localStorage.getItem(TOKEN_KEY);
+			if (!stored || !TOKEN.test(stored)) {
+				const fresh = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+					.replace(/\+/g, '-')
+					.replace(/\//g, '_')
+					.replace(/=+$/, '');
+				localStorage.setItem(TOKEN_KEY, fresh);
+				stored = fresh;
+			}
+		} catch {
+			// Blocked storage keeps no token, so none is sent; the endpoint's cookie may still hold one.
+			stored = null;
+		}
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), POST_TIMEOUT_MS);
 	const post = (credentials: RequestCredentials, browserToken?: string) =>
@@ -588,7 +598,7 @@ export async function identify(options: IdentifyOptions): Promise<Identification
 		if (!persist) response = await post('omit');
 		else
 			try {
-				response = await post('include', stored && TOKEN.test(stored) ? stored : undefined);
+				response = await post('include', stored ?? undefined);
 			} catch (error) {
 				// An API older than 1.1 refuses credentials and the token field.
 				if (controller.signal.aborted) throw error;

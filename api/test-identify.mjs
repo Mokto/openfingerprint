@@ -150,7 +150,7 @@ try {
 	assert.match(identificationId, /^[A-Za-z0-9_-]{22}$/);
 	assert.deepEqual([...store.keys()].filter((k) => k.startsWith('openfingerprint:identification:')).map((k) => /^openfingerprint:identification:v1:[0-9a-f]{64}$/.test(k)), [true]);
 	const stored = JSON.parse([...store.values()][0]);
-	assert.deepEqual(Object.keys(stored).sort(), ['browserTokens', 'createdAtMs', 'evidence', 'headers', 'ja4', 'origin']);
+	assert.deepEqual(Object.keys(stored).sort(), ['createdAtMs', 'evidence', 'headers', 'ja4', 'origin']);
 	assert.deepEqual(stored.headers, { userAgent: chrome, acceptLanguage: 'en-US,en;q=0.9' });
 	const detail = (await check({ identificationId, detail: true })).body.identification;
 	assert.equal(detail.status, 'ok');
@@ -260,15 +260,19 @@ try {
 		const key = [...store.keys()].find((k) => !before.has(k));
 		return { response, body: JSON.parse(response.text), record: JSON.parse(store.get(key)) };
 	};
-	const issued = await identifyWith({});
-	const token = issued.body.browserToken;
-	assert.match(token, /^[A-Za-z0-9_-]{22}$/);
-	assert.deepEqual(issued.response.headers['set-cookie'], [
+	const none = await identifyWith({});
+	assert(!('browserToken' in none.body), 'no token is issued when the browser sends none');
+	assert.equal(none.response.headers['set-cookie'], undefined);
+	assert.equal(none.response.headers['access-control-allow-credentials'], 'true');
+	assert(!('browserTokens' in none.record), 'nothing is linked for a browser that keeps no token');
+	const token = 'GeneratedByTheSdk00001';
+	const kept = await identifyWith({ bodyToken: token });
+	assert.equal(kept.body.browserToken, token);
+	assert.deepEqual(kept.response.headers['set-cookie'], [
 		`__Host-openfingerprint=${token}; Max-Age=34560000; Path=/; Secure; HttpOnly; SameSite=Lax`
-	]);
-	assert.equal(issued.response.headers['access-control-allow-credentials'], 'true');
-	assert.deepEqual(issued.record.browserTokens, [tokenHash(token)]);
-	assert(!JSON.stringify(issued.record).includes(token), 'the raw token is never stored');
+	], 'the body copy is mirrored into the cookie');
+	assert.deepEqual(kept.record.browserTokens, [tokenHash(token)]);
+	assert(!JSON.stringify(kept.record).includes(token), 'the raw token is never stored');
 	const fromStorage = await identifyWith({ bodyToken: 'StoredInLocalStorage00' });
 	assert.equal(fromStorage.body.browserToken, 'StoredInLocalStorage00', 'the storage copy restores a lost cookie');
 	assert.deepEqual(fromStorage.record.browserTokens, [tokenHash('StoredInLocalStorage00')]);
@@ -279,8 +283,11 @@ try {
 	const same = await identifyWith({ cookie: `__Host-openfingerprint=${token}`, bodyToken: token });
 	assert.deepEqual(same.record.browserTokens, [tokenHash(token)]);
 	const malformed = await identifyWith({ cookie: '__Host-openfingerprint=short', bodyToken: 42 });
-	assert.notEqual(malformed.body.browserToken, token);
-	assert.match(malformed.body.browserToken, /^[A-Za-z0-9_-]{22}$/, 'malformed tokens are replaced');
+	assert(!('browserToken' in malformed.body), 'malformed tokens are ignored, not replaced');
+	assert(!('browserTokens' in malformed.record));
+	const cookieOnly = await identifyWith({ cookie: `__Host-openfingerprint=${token}` });
+	assert.equal(cookieOnly.body.browserToken, token, 'the cookie alone restores a lost storage copy');
+	assert.deepEqual(cookieOnly.record.browserTokens, [tokenHash(token)]);
 	assert.equal((await post(JSON.stringify({ ...JSON.parse(evidence()), unknownField: 1 }), allowed)).status, 400, 'other unknown fields are still invalid evidence');
 
 	phase = 'rate limit and metrics';

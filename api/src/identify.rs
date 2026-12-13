@@ -722,22 +722,20 @@ async fn create(
             refuse(StatusCode::BAD_REQUEST, "invalid_evidence", "invalid"),
         );
     }
-    let cookie = cookie_token(&headers).map(str::to_owned);
-    let Some(token) = cookie.clone().or_else(|| stored.clone()).or_else(new_id) else {
-        return cors(
-            origin,
-            refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "identify_unavailable",
-                "error",
-            ),
-        );
-    };
+    // Only tokens the browser keeps are linked; the SDK creates them, never this listener.
+    let token = cookie_token(&headers)
+        .map(str::to_owned)
+        .or_else(|| stored.clone());
     let origin_key = origin.to_ascii_lowercase();
-    let mut browser_tokens = vec![browser_token_hash(&origin_key, &token)];
-    if let Some(stored) = stored.filter(|stored| *stored != token) {
-        browser_tokens.push(browser_token_hash(&origin_key, &stored));
-    }
+    let browser_tokens: Vec<String> = token
+        .iter()
+        .chain(
+            stored
+                .iter()
+                .filter(|stored| Some(*stored) != token.as_ref()),
+        )
+        .map(|token| browser_token_hash(&origin_key, token))
+        .collect();
     let record = Record {
         evidence,
         headers: observed,
@@ -791,6 +789,12 @@ async fn create(
         },
     };
     count(&CLIENT_COUNTS, &CLIENTS, client);
+    let Some(token) = token else {
+        return cors(
+            origin,
+            Json(serde_json::json!({ "identificationId": id })).into_response(),
+        );
+    };
     let mut response =
         Json(serde_json::json!({ "identificationId": id, "browserToken": token })).into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!(

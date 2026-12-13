@@ -99,14 +99,16 @@ options. Add the endpoint's origin to your page's `connect-src` Content Security
 ### Browser token
 
 A fingerprint changes when the browser updates or a setting moves, and the API then can't
-tell the browser from a new one. So, unless `persist: false`, `identify()` keeps a random
-128-bit token the API issues, in two places:
+tell the browser from a new one. So, unless `persist: false`, `identify()` creates a random
+128-bit token on first use and keeps it in two places:
 
 - an `HttpOnly` cookie, `__Host-openfingerprint`, on the identify endpoint's domain, for
   400 days. It is `SameSite=Lax`, so browsers send it only when the endpoint is on your
   own site, such as `fp.example.com` for `app.example.com`. On another site, such as the
   hosted default domain, the cookie is never sent and only the second copy works;
-- `localStorage` key `openfingerprint:browser-token` on your page's origin.
+- `localStorage` key `openfingerprint:browser-token` on your page's origin, where the SDK
+  writes it before posting. When storage is blocked and the endpoint's cookie holds no
+  token, the SDK sends none, so the API links nothing it could not recognize later.
 
 The SDK posts with `credentials: 'include'`, so the request also carries any other
 cookies your site scopes to the endpoint's domain, such as ones set on `.example.com`;
@@ -121,7 +123,8 @@ Storing an identifier on the visitor's device is covered by cookie and privacy r
 as the ePrivacy Directive. Fraud prevention is often treated as strictly necessary, but
 that is your decision: pass `persist: false` where you need consent you don't have. An API
 older than 1.1.0 refuses the credentialed request; the SDK then posts once more without
-the token, which costs a round trip, so upgrade the API first.
+the token, which costs a round trip, so upgrade the API first. SDK 1.1.0 waited for the
+API to issue a token, which APIs from 1.1.1 no longer do; use SDK 1.1.1 or later.
 
 `collect({ timeoutMs })` is the local building block: it returns the evidence described
 below without any network request, for tests and diagnostics. The API only accepts
