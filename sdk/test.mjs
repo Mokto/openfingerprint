@@ -112,7 +112,14 @@ const server = createServer((req, res) => {
 			res.writeHead(url.searchParams.has('fail') ? 503 : 200, { 'Content-Type': 'application/json' });
 			res.end(JSON.stringify({
 				identificationId: url.searchParams.has('bad') ? 'x' : 'AbCdEfGhIjKlMnOpQrStU_',
-				...(old ? {} : { browserToken: 'TokenFromTheServer0001' })
+				...(old ? {} : (() => {
+					try {
+						const { browserToken } = JSON.parse(body);
+						return browserToken ? { browserToken } : {};
+					} catch {
+						return {};
+					}
+				})())
 			}));
 		});
 		return;
@@ -412,29 +419,37 @@ try {
 					const keptAfterOptOut = localStorage.getItem(key);
 					const old = await run({ endpoint: `${crossOrigin}/v1/identify?old` });
 					const keptAfterOld = localStorage.getItem(key);
-					return { first, stored, optedOut, keptAfterOptOut, old, keptAfterOld };
+					localStorage.removeItem(key);
+					const setItem = Storage.prototype.setItem;
+					Storage.prototype.setItem = () => {
+						throw new DOMException('blocked', 'SecurityError');
+					};
+					const blocked = await run().finally(() => (Storage.prototype.setItem = setItem));
+					return { first, stored, optedOut, keptAfterOptOut, old, keptAfterOld, blocked };
 				}, crossOrigin);
 				const bodies = collected.map((c) => JSON.parse(c.body));
 				assert.deepEqual(steps.first, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' });
-				assert.equal(steps.stored, 'TokenFromTheServer0001', 'the returned token is kept in localStorage');
-				assert(!('browserToken' in bodies[0]));
+				assert.match(bodies[0].browserToken, /^[A-Za-z0-9_-]{22}$/, 'the SDK creates a token on first use');
+				assert.equal(steps.stored, bodies[0].browserToken, 'and keeps it in localStorage');
 				assert.match(collected[0].cookie ?? '', /probe=1/, 'the request carries the endpoint cookies');
-				assert.equal(bodies[1].browserToken, 'TokenFromTheServer0001', 'the stored copy is sent back');
+				assert.equal(bodies[1].browserToken, steps.stored, 'the stored copy is sent back');
 				assert(!('browserToken' in bodies[2]), 'persist: false sends no token');
 				assert.equal(collected[2].cookie, undefined, 'persist: false sends no cookie');
 				assert.equal(steps.keptAfterOptOut, 'TokenFromAnEarlierApi0', 'persist: false neither reads nor writes storage');
 				assert.deepEqual(steps.old, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' }, 'an API that refuses credentials still identifies');
-				assert.equal(collected.length, 5, 'one refused credentialed post, then one without');
+				assert.equal(collected.length, 6, 'one refused credentialed post, then one without');
 				assert.equal(bodies[3].browserToken, 'TokenFromAnEarlierApi0');
 				assert(!('browserToken' in bodies[4]), 'the retry drops the token');
 				assert.equal(steps.keptAfterOld, 'TokenFromAnEarlierApi0');
+				assert.deepEqual(steps.blocked, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' });
+				assert(!('browserToken' in bodies[5]), 'a token that cannot be kept is not sent');
 				valid(Object.fromEntries(Object.entries(bodies[1]).filter(([k]) => k !== 'browserToken')));
 			} finally {
 				await persisting.close();
 			}
 			report.checks.push({
 				browser: name,
-				check: 'identify() keeps a browser token in localStorage and the endpoint cookie, honors persist: false, and falls back for APIs that refuse credentials',
+				check: 'identify() creates and keeps a browser token, sends none it cannot keep, honors persist: false, and falls back for APIs that refuse credentials',
 				passed: true
 			});
 			const watching = await context.newPage();

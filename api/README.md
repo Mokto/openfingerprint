@@ -185,11 +185,11 @@ The SDK's `identify({ endpoint })` posts its evidence here as JSON in a `text/pl
    and the evidence's validity;
 2. reads the JA4 fingerprint of the TLS ClientHello and the `User-Agent`,
    `Accept-Language` and `Sec-CH-UA*` headers of the request;
-3. stores them with the evidence, the page origin and hashes of the
-   [browser token](#browser-tokens) for one hour under a random 128-bit ID, and answers
-   `{"identificationId":"<22 characters>","browserToken":"<22 characters>"}` with
-   `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials: true` and the token
-   cookie.
+3. stores them with the evidence, the page origin and hashes of the browser's
+   [browser token](#browser-tokens), if it sent one, for one hour under a random 128-bit
+   ID, and answers `{"identificationId":"<22 characters>"}` with
+   `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`. With a
+   token, the answer adds `"browserToken"` and the token cookie.
 
 The body may carry `browserToken`, the SDK's stored copy; it is removed before the evidence
 is validated or stored, and any other unknown field is still `invalid_evidence`.
@@ -989,14 +989,16 @@ browsers as often. A production comparison against an independent device identif
 found that a random per-browser value stored on the site kept the visitor on most
 returns that exact matching split, without joining browsers that identifier kept apart.
 
-The identify listener issues a random 128-bit token in the `__Host-openfingerprint` cookie
-(`HttpOnly; Secure; SameSite=Lax; Path=/`, 400 days) and in its response, which the SDK
-keeps in `localStorage`. It reuses the cookie's token, or else the body's copy, or else
-issues a new one, and resends the cookie each time. `SameSite=Lax` means browsers send the
-cookie only when the listener is on the page's own site, such as a customer subdomain;
-other sites can neither send it nor read it back, and across sites only the
-`localStorage` copy works. With `OPENFINGERPRINT_IDENTIFY_ORIGINS=*`, any page can obtain
-a fresh token, never another site's.
+The SDK creates a random 128-bit token, keeps it in `localStorage` and posts it as
+`browserToken`. The identify listener uses the token in its `__Host-openfingerprint`
+cookie, or else the body's copy, and sets that cookie (`HttpOnly; Secure; SameSite=Lax;
+Path=/`, 400 days) and returns the token, which the SDK stores. It never creates a token:
+a browser that sends none (an older SDK, `persist: false`, blocked storage) gets no
+cookie and leaves nothing to link. `SameSite=Lax` means browsers send the cookie only
+when the listener is on the page's own site, such as a customer subdomain; other sites
+can neither send it nor read it back, and across sites only the `localStorage` copy works.
+A browser can choose its token. That grants nothing: an unknown token only links the
+visitor its evidence resolves to, and a known one is the bearer value below.
 
 The listener stores, and PostgreSQL keeps, only SHA-256 hashes of the token salted with
 the page origin, so one browser's token hashes differently on every site. A decision
