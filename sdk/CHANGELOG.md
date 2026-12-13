@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/Mokto/openfingerprint/compare/sdk-v1.1.0...sdk-v1.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* link only browser tokens the browser keeps ([#169](https://github.com/Mokto/openfingerprint/issues/169)) ([752f6ad](https://github.com/Mokto/openfingerprint/commit/752f6ad07d338d810f697e03cecc7fce5115c893))
+
 ## [1.1.0](https://github.com/Mokto/openfingerprint/compare/sdk-v1.0.0...sdk-v1.1.0) (2026-12-13)
 
 
