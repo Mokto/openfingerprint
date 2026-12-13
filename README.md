@@ -1,7 +1,14 @@
 # OpenFingerprint
 
-A browser-signal SDK and an optional Rust check API. The code is MIT
-licensed and released independently; [datasets](api/data/README.md) retain their
+Signup abuse checks you can read and run yourself: a browser SDK and a Rust API that report
+automation, tampering, spoofed browsers, replayed evidence, disposable email domains and
+Tor or cloud IPs. Everything is MIT licensed, server side included.
+
+- **Try it:** [live demo](https://openfingerprint.com/demo), no signup.
+- **Self-host:** Docker images and a Helm chart, see the [API guide](api/README.md).
+- **Hosted:** [openfingerprint.com](https://openfingerprint.com) runs this code, free up to 500 unique visitors a month.
+
+The SDK and API are released independently; [datasets](api/data/README.md) retain their
 own licenses. Documentation: [openfingerprint.com/docs](https://openfingerprint.com/docs).
 
 | Component | Purpose | Documentation |
