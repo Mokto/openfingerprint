@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/Mokto/openfingerprint/compare/sdk-v1.0.0...sdk-v1.1.0) (2026-12-13)
+
+
+### Features
+
+* keep a visitor's ID across fingerprint changes with a browser token ([#168](https://github.com/Mokto/openfingerprint/issues/168)) ([68a68ec](https://github.com/Mokto/openfingerprint/commit/68a68eccf205538a616be57fe39b6c2649c7513f))
+
+
+### Bug Fixes
+
+* **deps:** update non-major dependencies ([#151](https://github.com/Mokto/openfingerprint/issues/151)) ([a6c91c9](https://github.com/Mokto/openfingerprint/commit/a6c91c9b4ca39d5339473989afff398c2c5df1d1))
+
 ## [1.0.0](https://github.com/Mokto/openfingerprint/compare/sdk-v0.13.4...sdk-v1.0.0) (2026-12-12)
 
 
