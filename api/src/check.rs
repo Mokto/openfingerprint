@@ -937,6 +937,7 @@ pub(crate) mod tests {
             origin: "https://app.example.test".into(),
             created_at_ms: now_ms() - 1_500,
             namespace: None,
+            browser_tokens: Vec::new(),
         };
         let id = "AbCdEfGhIjKlMnOpQrStU_";
         let curl = "t13d4907h2_0d8feac7bc37_7395dae3b2f3";

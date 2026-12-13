@@ -96,7 +96,7 @@ const server = createServer((req, res) => {
 	res.setHeader('Cache-Control', 'no-store');
 	res.setHeader(
 		'Content-Security-Policy',
-		`default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${url.searchParams.has('collect') ? "'self'" : "'none'"}; img-src 'self' data:; frame-src 'self'; worker-src blob:`
+		`default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${url.searchParams.get('collect') === 'cross' ? `'self' ${crossOrigin}` : url.searchParams.has('collect') ? "'self'" : "'none'"}; img-src 'self' data:; frame-src 'self'; worker-src blob:`
 	);
 	if (req.method === 'POST' && url.pathname === '/v1/identify') {
 		let body = '';
@@ -104,8 +104,16 @@ const server = createServer((req, res) => {
 		req.on('end', () => {
 			collected.push({ body, type: req.headers['content-type'], cookie: req.headers.cookie });
 			if (url.searchParams.has('hang')) return;
+			const old = url.searchParams.has('old');
+			if (req.headers.origin && `http://${req.headers.host}` === crossOrigin) {
+				res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+				if (!old) res.setHeader('Access-Control-Allow-Credentials', 'true');
+			}
 			res.writeHead(url.searchParams.has('fail') ? 503 : 200, { 'Content-Type': 'application/json' });
-			res.end(JSON.stringify({ identificationId: url.searchParams.has('bad') ? 'x' : 'AbCdEfGhIjKlMnOpQrStU_' }));
+			res.end(JSON.stringify({
+				identificationId: url.searchParams.has('bad') ? 'x' : 'AbCdEfGhIjKlMnOpQrStU_',
+				...(old ? {} : { browserToken: 'TokenFromTheServer0001' })
+			}));
 		});
 		return;
 	}
@@ -142,6 +150,7 @@ setTimeout(() => OpenFingerprint.collect({ timeoutMs: 3000 }).then((r) => { wind
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const origin = `http://localhost:${server.address().port}`;
+const crossOrigin = `http://127.0.0.1:${server.address().port}`;
 const output = resolve(values.out);
 await mkdir(dirname(output), { recursive: true });
 const checkpoint = () => writeFile(output, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
@@ -176,7 +185,7 @@ try {
 		report.browsers.push({ name, version: browser.version() });
 		const context = await browser.newContext();
 		await context.route('**/*', (route) => {
-			if (new URL(route.request().url()).origin !== origin) {
+			if (![origin, crossOrigin].includes(new URL(route.request().url()).origin)) {
 				external.push('blocked');
 				return route.abort();
 			}
@@ -383,6 +392,49 @@ try {
 			report.checks.push({
 				browser: name,
 				check: 'identify() posts the evidence as text/plain JSON and returns the identification ID; failures give null',
+				passed: true
+			});
+			const persisting = await context.newPage();
+			try {
+				await persisting.goto(`${origin}/custom?collect=cross`);
+				collected.length = 0;
+				const steps = await persisting.evaluate(async (crossOrigin) => {
+					const key = 'openfingerprint:browser-token';
+					localStorage.removeItem(key);
+					document.cookie = 'probe=1; path=/';
+					const endpoint = `${location.origin}/v1/identify`;
+					const run = (options) => OpenFingerprint.identify({ timeoutMs: 5000, endpoint, ...options });
+					const first = await run();
+					const stored = localStorage.getItem(key);
+					await run();
+					localStorage.setItem(key, 'TokenFromAnEarlierApi0');
+					const optedOut = await run({ persist: false });
+					const keptAfterOptOut = localStorage.getItem(key);
+					const old = await run({ endpoint: `${crossOrigin}/v1/identify?old` });
+					const keptAfterOld = localStorage.getItem(key);
+					return { first, stored, optedOut, keptAfterOptOut, old, keptAfterOld };
+				}, crossOrigin);
+				const bodies = collected.map((c) => JSON.parse(c.body));
+				assert.deepEqual(steps.first, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' });
+				assert.equal(steps.stored, 'TokenFromTheServer0001', 'the returned token is kept in localStorage');
+				assert(!('browserToken' in bodies[0]));
+				assert.match(collected[0].cookie ?? '', /probe=1/, 'the request carries the endpoint cookies');
+				assert.equal(bodies[1].browserToken, 'TokenFromTheServer0001', 'the stored copy is sent back');
+				assert(!('browserToken' in bodies[2]), 'persist: false sends no token');
+				assert.equal(collected[2].cookie, undefined, 'persist: false sends no cookie');
+				assert.equal(steps.keptAfterOptOut, 'TokenFromAnEarlierApi0', 'persist: false neither reads nor writes storage');
+				assert.deepEqual(steps.old, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' }, 'an API that refuses credentials still identifies');
+				assert.equal(collected.length, 5, 'one refused credentialed post, then one without');
+				assert.equal(bodies[3].browserToken, 'TokenFromAnEarlierApi0');
+				assert(!('browserToken' in bodies[4]), 'the retry drops the token');
+				assert.equal(steps.keptAfterOld, 'TokenFromAnEarlierApi0');
+				valid(Object.fromEntries(Object.entries(bodies[1]).filter(([k]) => k !== 'browserToken')));
+			} finally {
+				await persisting.close();
+			}
+			report.checks.push({
+				browser: name,
+				check: 'identify() keeps a browser token in localStorage and the endpoint cookie, honors persist: false, and falls back for APIs that refuse credentials',
 				passed: true
 			});
 			const watching = await context.newPage();

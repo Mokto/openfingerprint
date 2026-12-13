@@ -16,12 +16,15 @@ use crate::check::ApiError;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MIGRATION_LOCK: i64 = 0x4f46505649534954;
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../migrations/001_visitors.sql"),
     include_str!("../migrations/002_locale_rule.sql"),
     include_str!("../migrations/003_retire_locale_rule.sql"),
+    include_str!("../migrations/004_browser_tokens.sql"),
 ];
 const LOCALE_RULE: &str = "locale-v1";
+const BROWSER_TOKEN_RULE: &str = "browser-token";
+const BROWSER_TOKENS_FROM: i32 = 4;
 const CANDIDATE_LIMIT: usize = 8;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -259,7 +262,14 @@ impl Store {
         let profile = crate::check::visitor_profile(record.evidence.clone());
         match tokio::time::timeout(
             TIMEOUT,
-            self.resolve_inner(&namespace, id, &site, expires, profile.as_ref()),
+            self.resolve_inner(
+                &namespace,
+                id,
+                &site,
+                expires,
+                profile.as_ref(),
+                &record.browser_tokens,
+            ),
         )
         .await
         {
@@ -275,6 +285,7 @@ impl Store {
         site: &str,
         expires: i64,
         profile: Option<&Profile>,
+        tokens: &[String],
     ) -> Result<Decision, ()> {
         let mut client = self.pool.get().await.map_err(|_| ())?;
         let transaction = client.transaction().await.map_err(|_| ())?;
@@ -293,6 +304,9 @@ impl Store {
             locks.push(lock_key(namespace, site, "exact", &profile.fingerprint));
             if let Some(signature) = &profile.locale_signature {
                 locks.push(lock_key(namespace, site, LOCALE_RULE, signature));
+            }
+            for token in tokens {
+                locks.push(lock_key(namespace, site, BROWSER_TOKEN_RULE, token));
             }
         }
         locks.sort_unstable();
@@ -329,7 +343,8 @@ impl Store {
         let mut decision = Decision::unknown("insufficient_evidence");
         decision.rule_version = version as u32;
         if let Some(profile) = profile {
-            decision = Self::match_profile(&transaction, namespace, site, profile, version).await?;
+            decision = Self::match_profile(&transaction, namespace, site, profile, tokens, version)
+                .await?;
         }
         let value = serde_json::to_value(&decision).map_err(|_| ())?;
         transaction.execute("INSERT INTO of_resolutions (namespace, site, identification_hash, decision, expires_at) VALUES ($1, $2, $3, $4, LEAST(to_timestamp($5::double precision / 1000), now() + interval '1 hour'))",
@@ -343,14 +358,41 @@ impl Store {
         namespace: &str,
         site: &str,
         profile: &Profile,
+        tokens: &[String],
         version: i32,
     ) -> Result<Decision, ()> {
+        let tokens = if version >= BROWSER_TOKENS_FROM {
+            tokens
+        } else {
+            &[]
+        };
         let mut visitor = None;
         let mut method = "exact";
-        if let Some(row) = transaction.query_opt("SELECT visitor_id FROM of_fingerprints WHERE namespace=$1 AND site=$2 AND schema_version=$3 AND fingerprint=$4",
-            &[&namespace, &site, &profile.schema_version, &profile.fingerprint]).await.map_err(|_| ())? {
-            visitor = Some(row.get::<_, String>(0));
-        } else if version == 2 && let Some(signature) = &profile.locale_signature {
+        let exact = transaction.query_opt("SELECT visitor_id FROM of_fingerprints WHERE namespace=$1 AND site=$2 AND schema_version=$3 AND fingerprint=$4",
+            &[&namespace, &site, &profile.schema_version, &profile.fingerprint]).await.map_err(|_| ())?
+            .map(|row| row.get::<_, String>(0));
+        let linked: Vec<String> = if tokens.is_empty() {
+            Vec::new()
+        } else {
+            transaction.query("SELECT DISTINCT visitor_id FROM of_browser_tokens WHERE namespace=$1 AND site=$2 AND token_hash = ANY($3)",
+                &[&namespace, &site, &tokens]).await.map_err(|_| ())?
+                .iter().map(|row| row.get(0)).collect()
+        };
+        if linked.len() > 1 {
+            let mut decision = Decision::unknown("ambiguous");
+            decision.rule_version = version as u32;
+            return Ok(decision);
+        }
+        if let Some(linked) = linked.into_iter().next() {
+            if exact.as_ref() != Some(&linked) {
+                method = BROWSER_TOKEN_RULE;
+            }
+            visitor = Some(linked);
+        } else if let Some(exact) = exact {
+            visitor = Some(exact);
+        } else if version == 2
+            && let Some(signature) = &profile.locale_signature
+        {
             let candidates = transaction.query("SELECT visitor_id FROM of_rule_indexes WHERE namespace=$1 AND site=$2 AND rule=$3 AND signature=$4 ORDER BY visitor_id LIMIT $5",
                 &[&namespace, &site, &LOCALE_RULE, signature, &((CANDIDATE_LIMIT + 1) as i64)]).await.map_err(|_| ())?;
             if candidates.len() > 1 {
@@ -367,7 +409,10 @@ impl Store {
                     || reference.excluded != profile.excluded
                     || reference.components != profile.components
                     || reference.identity_groups != profile.identity_groups
-                    || reference.hints.iter().filter(|(key, _)| *key != "locale")
+                    || reference
+                        .hints
+                        .iter()
+                        .filter(|(key, _)| *key != "locale")
                         .ne(profile.hints.iter().filter(|(key, _)| *key != "locale"))
                 {
                     return Err(());
@@ -395,6 +440,10 @@ impl Store {
         };
         transaction.execute("INSERT INTO of_fingerprints (namespace, site, schema_version, fingerprint, visitor_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
             &[&namespace, &site, &profile.schema_version, &profile.fingerprint, &visitor]).await.map_err(|_| ())?;
+        if !tokens.is_empty() {
+            transaction.execute("INSERT INTO of_browser_tokens (namespace, site, token_hash, visitor_id) SELECT $1, $2, token, $4 FROM unnest($3::text[]) AS token ON CONFLICT DO NOTHING",
+                &[&namespace, &site, &tokens, &visitor]).await.map_err(|_| ())?;
+        }
         Ok(Decision {
             status: "resolved".into(),
             rule_version: version as u32,
@@ -427,8 +476,8 @@ impl Store {
             )
             .await
             .map_err(|_| ())?;
-        // A concurrent resolve reaches this visitor only through one of its exact aliases or its
-        // rule signatures, and holds that lock while it adds an alias or a decision.
+        // A concurrent resolve reaches this visitor only through one of its exact aliases, rule
+        // signatures or browser tokens, and holds that lock while it adds one or a decision.
         let mut locks = Vec::new();
         for row in transaction.query("SELECT site, fingerprint FROM of_fingerprints WHERE namespace=$1 AND visitor_id=$2",
             &[&namespace, &visitor]).await.map_err(|_| ())? {
@@ -437,6 +486,17 @@ impl Store {
         for row in transaction.query("SELECT site, rule, signature FROM of_rule_indexes WHERE namespace=$1 AND visitor_id=$2",
             &[&namespace, &visitor]).await.map_err(|_| ())? {
             locks.push(lock_key(namespace, row.get(0), row.get(1), row.get(2)));
+        }
+        let version: i32 = transaction
+            .query_one("SELECT COALESCE(MAX(version), 0) FROM of_migrations", &[])
+            .await
+            .map_err(|_| ())?
+            .get(0);
+        if version >= BROWSER_TOKENS_FROM {
+            for row in transaction.query("SELECT site, token_hash FROM of_browser_tokens WHERE namespace=$1 AND visitor_id=$2",
+                &[&namespace, &visitor]).await.map_err(|_| ())? {
+                locks.push(lock_key(namespace, row.get(0), BROWSER_TOKEN_RULE, row.get(1)));
+            }
         }
         locks.sort_unstable();
         locks.dedup();

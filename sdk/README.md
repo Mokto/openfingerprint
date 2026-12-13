@@ -10,7 +10,8 @@ hashes. `identify({ endpoint })` posts that evidence to the API's public listene
 observes the request itself (headers and TLS handshake), and returns an
 `identificationId` for your backend to check. The API is self-hosted or hosted; it keeps
 identifications for an hour. Optional server-side [visitor reconciliation](../api/README.md#visitor-reconciliation)
-adds a separate, durable `visitorId` to backend checks without changing `identify()` or browser storage.
+adds a separate, durable `visitorId` to backend checks. `identify()` keeps a random browser
+token so that ID survives fingerprint changes; see [Browser token](#browser-token).
 
 **Limits:** a profile hash is not proof of physical-device identity. Different
 devices can collide; settings, updates and missing signals can split repeat visits.
@@ -87,13 +88,40 @@ Options:
 | ----------- | -------- | --------------------------------------------------------------------------- |
 | `endpoint`  | required | The API's public `/v1/identify` URL, on your own domain or the hosted one.   |
 | `timeoutMs` | `2000`   | Cooperative collection budget, from 1 to 5000 ms. Native calls can overrun it. |
+| `persist`   | `true`   | Keep the [browser token](#browser-token). `false` sends no cookie and neither reads nor writes storage. |
 
-`identify()` collects, then posts the evidence as JSON in a `text/plain` request without
-cookies, so there is no CORS preflight. Posting gives up after 3 seconds, so `identify()`
-can take up to 3 seconds longer than `timeoutMs`. It resolves with
-`identificationId: null` when posting fails (network, ad blocker, rate limit or an
-unavailable API) and rejects only for invalid options. Add the endpoint's origin to your
-page's `connect-src` Content Security Policy. Nothing is written to storage.
+`identify()` collects, then posts the evidence as JSON in a `text/plain` request, so there
+is no CORS preflight. Posting gives up after 3 seconds, so `identify()` can take up to
+3 seconds longer than `timeoutMs`. It resolves with `identificationId: null` when posting
+fails (network, ad blocker, rate limit or an unavailable API) and rejects only for invalid
+options. Add the endpoint's origin to your page's `connect-src` Content Security Policy.
+
+### Browser token
+
+A fingerprint changes when the browser updates or a setting moves, and the API then can't
+tell the browser from a new one. So, unless `persist: false`, `identify()` keeps a random
+128-bit token the API issues, in two places:
+
+- an `HttpOnly` cookie, `__Host-openfingerprint`, on the identify endpoint's domain, for
+  400 days. It is `SameSite=Lax`, so browsers send it only when the endpoint is on your
+  own site, such as `fp.example.com` for `app.example.com`. On another site, such as the
+  hosted default domain, the cookie is never sent and only the second copy works;
+- `localStorage` key `openfingerprint:browser-token` on your page's origin.
+
+The SDK posts with `credentials: 'include'`, so the request also carries any other
+cookies your site scopes to the endpoint's domain, such as ones set on `.example.com`;
+the API reads only its own. When the token matches a visitor the API already knows on
+your site, it keeps that visitor ID even if the fingerprint changed, and from then on also
+matches the new fingerprint without the token. Clearing site data, private windows and
+Safari's limits on script-written storage and on cookies from domains served by another
+IP address still lose it. The token is never returned by `identify()` and is stored by
+the API only as a hash; see [visitor reconciliation](../api/README.md#browser-tokens).
+
+Storing an identifier on the visitor's device is covered by cookie and privacy rules such
+as the ePrivacy Directive. Fraud prevention is often treated as strictly necessary, but
+that is your decision: pass `persist: false` where you need consent you don't have. An API
+older than 1.1.0 refuses the credentialed request; the SDK then posts once more without
+the token, which costs a round trip, so upgrade the API first.
 
 `collect({ timeoutMs })` is the local building block: it returns the evidence described
 below without any network request, for tests and diagnostics. The API only accepts

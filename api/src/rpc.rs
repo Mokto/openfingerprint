@@ -224,6 +224,7 @@ mod tests {
             origin: "https://app.example.test".into(),
             created_at_ms: crate::check::tests::now_ms() - 1_500,
             namespace: None,
+            browser_tokens: Vec::new(),
         }
     }
 
