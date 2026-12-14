@@ -93,6 +93,7 @@ function measure(targets, rounds, rows) {
         const key = `${name}:${status}`;
         counts[key] = (counts[key] ?? 0) + 1;
     }
+    const experiment = rows.length > 0 && Object.hasOwn(rows[0], 'normalizedBrowser');
     const roundRows = Map.groupBy(rows, row => row.round);
     const elapsed = round => {
         const days = (roundRows.get(round.id) ?? []).flatMap(row => {
@@ -106,8 +107,10 @@ function measure(targets, rounds, rows) {
         recorded_samples: rows.length, unrecorded_samples: targets.length * rounds.length - rows.length,
         failed_samples: rows.filter(row => row.status === 'failed').length, unavailable_probes: unavailable,
         full: strategy('fingerprint'), core: strategy('coreFingerprint'),
+        ...(experiment ? { normalized_browser: strategy('normalizedBrowser') } : {}),
         rounds: rounds.map(round => ({ ...round, client_elapsed_days: elapsed(round), recorded_samples: roundRows.get(round.id)?.length ?? 0,
             unrecorded_samples: targets.length - (roundRows.get(round.id)?.length ?? 0),
+            ...(experiment ? { normalized_browser_returns: returns(targets, round.id === 1 ? [] : [round], samples, 'normalizedBrowser') } : {}),
             full_returns: returns(targets, round.id === 1 ? [] : [round], samples, 'fingerprint'),
             core_returns: returns(targets, round.id === 1 ? [] : [round], samples, 'coreFingerprint') })) };
 }
@@ -119,6 +122,7 @@ export function analyze(plan, rows, throughRound) {
     const seen = new Set();
     for (const row of rows) {
         validateSample(row);
+        assert(Object.hasOwn(row, 'normalizedBrowser') === Object.hasOwn(rows[0], 'normalizedBrowser'), 'Mixed browser experiments');
         assert(row.study === plan.study && row.build === plan.build && targets.has(row.browser)
             && row.round <= plan.rounds.length, 'Sample does not match study plan');
         const key = `${row.browser}:${row.round}`;
@@ -168,7 +172,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         } finally { lines.close(); stream.destroy(); }
         console.log(JSON.stringify(analyze(plan, rows, Number(values['through-round'])), null, 2));
     } catch (error) {
-        const safe = ['Usage:', 'Study inputs must be', 'Study plan exceeds', 'Sample file exceeds', 'Invalid study plan', 'Invalid sample at line', 'Sample input exceeds', 'Sample does not match', 'Duplicate browser/round', 'Choose a completed round', 'Too many samples'];
+        const safe = ['Usage:', 'Study inputs must be', 'Study plan exceeds', 'Sample file exceeds', 'Invalid study plan', 'Invalid sample at line', 'Sample input exceeds', 'Mixed browser experiments', 'Sample does not match', 'Duplicate browser/round', 'Choose a completed round', 'Too many samples'];
         console.error(safe.some(prefix => error.message?.startsWith(prefix)) ? error.message : 'Evaluation failed; check the plan and sample files.');
         process.exitCode = 1;
     }
