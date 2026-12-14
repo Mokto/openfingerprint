@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/Mokto/openfingerprint/compare/api-v1.1.1...api-v1.2.0) (2026-12-14)
+
+
+### Features
+
+* add opt-in browser version stability diagnostics ([#171](https://github.com/Mokto/openfingerprint/issues/171)) ([326d042](https://github.com/Mokto/openfingerprint/commit/326d0420f15cf29b0f09348cff3735a247500843))
+
 ## [1.1.1](https://github.com/Mokto/openfingerprint/compare/api-v1.1.0...api-v1.1.1) (2026-12-13)
 
 
