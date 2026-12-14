@@ -30,9 +30,12 @@ for (const [path, type] of [['sdk', 'node'], ['api', 'rust']]) {
 	assert.equal(release['include-component-in-tag'], true);
 	assert.equal(release['bump-minor-pre-major'], true);
 	assert((await read(`${path}/CHANGELOG.md`)).includes(`## [${manifest[path]}]`));
-	assert(workflow.includes(`if: steps.release.outputs['${path}--release_created'] == 'true'`));
-	assert(workflow.includes(`steps.release.outputs['${path}--tag_name']`));
 }
+assert(workflow.includes("if: steps.release.outputs['sdk--release_created'] == 'true'"));
+assert(workflow.includes("steps.release.outputs['sdk--tag_name']"));
+assert(workflow.includes('secrets.RELEASE_PLEASE_TOKEN }}'));
+assert(!workflow.includes('api-image.yml'));
+assert(apiPublish.includes("tags: ['api-v*']"));
 assert.deepEqual(config.packages.api['extra-files'], [{ type: 'generic', path: 'chart/Chart.yaml' }]);
 const chart = await read('api/chart/Chart.yaml');
 assert.equal(/^version: (.+)$/m.exec(chart)?.[1], manifest.api);
