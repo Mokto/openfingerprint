@@ -17,6 +17,19 @@ function available(name: 'localStorage' | 'sessionStorage' | 'indexedDB'): boole
 	}
 }
 
+export function normalizeBrowser(raw: string): string {
+	const [ua, vendor, data, plugins] = JSON.parse(raw) as [
+		string, string, [[string, string][], boolean, string] | null, unknown[]
+	];
+	const agent = ua.replace(/\b(Chrome|HeadlessChrome|Chromium)\/\d+\.\d+\.\d+\.\d+\b/, '$1');
+	if (agent === ua) return raw;
+	const brands = data?.[0].map(([brand, version]) => {
+		if (/^Not[ ()\-.:;=?_/]A[ ()\-.:;=?_/]Brand$/.test(brand)) return ['GREASE'];
+		return ['Chromium', 'Google Chrome', 'HeadlessChrome'].includes(brand) ? [brand] : [brand, version];
+	}).map(pair => JSON.stringify(pair)).sort();
+	return JSON.stringify([agent, vendor, data && [brands, data[1], data[2]], plugins]);
+}
+
 export const environment = {
 	platform: () => JSON.stringify([navigator.platform, navigator.maxTouchPoints]),
 	hardware: () =>

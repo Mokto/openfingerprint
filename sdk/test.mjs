@@ -105,6 +105,11 @@ const server = createServer((req, res) => {
 			collected.push({ body, type: req.headers['content-type'], cookie: req.headers.cookie });
 			if (url.searchParams.has('hang')) return;
 			const old = url.searchParams.has('old');
+			if (url.searchParams.has('v11') && 'normalizedBrowserV1' in JSON.parse(body)) {
+				res.writeHead(400, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify({ error: 'invalid_evidence' }));
+				return;
+			}
 			if (req.headers.origin && `http://${req.headers.host}` === crossOrigin) {
 				res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
 				if (!old) res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -385,6 +390,7 @@ try {
 				assert.deepEqual(outcomes.ok, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' });
 				const posted = JSON.parse(collected[0].body);
 				valid(posted);
+				assert(!('normalizedBrowserV1' in posted), 'upgrading alone does not enroll a site');
 				assert.equal(posted.fingerprint === null || /^[0-9a-f]{64}$/.test(posted.fingerprint), true, 'the evidence is posted as JSON');
 				assert.match(collected[0].type, /^text\/plain/, 'a simple request, without a CORS preflight');
 				assert.equal(collected[0].cookie, undefined);
@@ -410,7 +416,7 @@ try {
 					localStorage.removeItem(key);
 					document.cookie = 'probe=1; path=/';
 					const endpoint = `${location.origin}/v1/identify`;
-					const run = (options) => OpenFingerprint.identify({ timeoutMs: 5000, endpoint, ...options });
+					const run = (options) => OpenFingerprint.identify({ timeoutMs: 5000, endpoint, evaluateBrowserVersion: true, ...options });
 					const first = await run();
 					const stored = localStorage.getItem(key);
 					await run();
@@ -434,6 +440,8 @@ try {
 				assert.match(collected[0].cookie ?? '', /probe=1/, 'the request carries the endpoint cookies');
 				assert.equal(bodies[1].browserToken, steps.stored, 'the stored copy is sent back');
 				assert(!('browserToken' in bodies[2]), 'persist: false sends no token');
+				assert(!('normalizedBrowserV1' in bodies[2]), 'persist: false omits the experiment');
+				assert(!('normalizedBrowserV1' in bodies[4]), 'the legacy retry omits the experiment');
 				assert.equal(collected[2].cookie, undefined, 'persist: false sends no cookie');
 				assert.equal(steps.keptAfterOptOut, 'TokenFromAnEarlierApi0', 'persist: false neither reads nor writes storage');
 				assert.deepEqual(steps.old, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' }, 'an API that refuses credentials still identifies');
@@ -444,6 +452,15 @@ try {
 				assert.deepEqual(steps.blocked, { identificationId: 'AbCdEfGhIjKlMnOpQrStU_' });
 				assert(!('browserToken' in bodies[5]), 'a token that cannot be kept is not sent');
 				valid(Object.fromEntries(Object.entries(bodies[1]).filter(([k]) => k !== 'browserToken')));
+				if (name === 'chromium') {
+					collected.length = 0;
+					const result = await persisting.evaluate(() => OpenFingerprint.identify({ endpoint: `${location.origin}/v1/identify?v11`, timeoutMs: 5000, evaluateBrowserVersion: true }));
+					assert.deepEqual(result, steps.first);
+					assert.equal(collected.length, 2);
+					const { normalizedBrowserV1, ...legacy } = JSON.parse(collected[0].body);
+					assert(/^[a-f0-9]{64}$/.test(normalizedBrowserV1));
+					assert.deepEqual(JSON.parse(collected[1].body), legacy);
+				}
 			} finally {
 				await persisting.close();
 			}
@@ -621,6 +638,7 @@ try {
 				passed: true
 			});
 			const a = await page.evaluate(() => OpenFingerprint.collect({ timeoutMs: 5000 }));
+			assert(!('normalizedBrowserV1' in a));
 			valid(a);
 			const { notificationPermissionQuirk, workerUserAgentMismatch, softwareRenderer, ...rest } = a.automation;
 			for (const [key, value] of Object.entries(rest)) assert.equal(value, automation[key], key);

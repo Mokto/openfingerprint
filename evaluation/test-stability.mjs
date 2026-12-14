@@ -13,7 +13,7 @@ const study = { study: randomUUID(), browser: randomUUID(), round: 1, consent: t
     build: createHash('sha256').update(sdk).digest('hex') };
 const lab = await build({
     stdin: { resolveDir: import.meta.dirname, contents: `
-        import { environment } from '../sdk/src/environment.ts';
+        import * as experiment from '../sdk/src/environment.ts';
         import { capture } from './record.mjs';
         window.measure = async metadata => {
             let parts;
@@ -21,8 +21,8 @@ const lab = await build({
                 const result = await OpenFingerprint.collect();
                 parts = { ...result.components, ...result.hints };
                 return result;
-            }, environment.browser);
-            return { parts, full: sample.fingerprint, candidate: sample.normalizedBrowser };
+            }, experiment);
+            return { parts, full: sample.fingerprint, candidate: sample.normalizedBrowser, unavailable: sample.unavailable };
         };
     ` }, bundle: true, write: false
 });
@@ -34,13 +34,18 @@ async function open(context) {
         ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>test' }) : route.abort());
     const page = await context.newPage();
     await page.goto(url);
+    // Cold software renderer initialization can outlast the entire collection budget.
+    await page.evaluate(() => {
+        const gl = document.createElement('canvas').getContext('webgl');
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    });
     await page.addScriptTag({ content: sdk });
     await page.addScriptTag({ content: lab.outputFiles[0].text });
     return page;
 }
 async function measure(page) {
     const result = await page.evaluate(metadata => window.measure(metadata), study);
-    assert(result.full && result.candidate, 'Incomplete collection or mismatched browser hint');
+    assert(result.full && result.candidate, `Incomplete collection or mismatched browser hint: ${JSON.stringify(result.unavailable)}`);
     return result;
 }
 function compare(label, baseline, current, control = false) {
@@ -76,18 +81,19 @@ try {
         const page = await open(context);
         const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker', { timeout: 5000 });
         const baseline = await measure(page);
+        compare(`repeat ${current}`, baseline, await measure(page), true);
         compare(`${version} vs ${current}`, previous, baseline);
         for (const zoom of [1.25, 1.5, 2, 1]) {
             await worker.evaluate(value => chrome.tabs.setZoom(value), zoom);
             await page.waitForFunction(value => Math.abs(devicePixelRatio - value) < 0.01, zoom, { timeout: 3000 });
-            compare(`zoom ${zoom}`, baseline, await measure(page), zoom === 1);
+            compare(`zoom ${zoom}`, baseline, await measure(page));
         }
         const session = await context.newCDPSession(page);
         for (const deviceScaleFactor of [1.25, 1.5, 2, 1]) {
             await session.send('Emulation.setDeviceMetricsOverride', { ...settings.viewport, mobile: false,
                 screenWidth: settings.screen.width, screenHeight: settings.screen.height, deviceScaleFactor });
             await page.waitForFunction(value => devicePixelRatio === value, deviceScaleFactor, { timeout: 3000 });
-            compare(`display scale ${deviceScaleFactor}`, baseline, await measure(page), deviceScaleFactor === 1);
+            compare(`display scale ${deviceScaleFactor}`, baseline, await measure(page));
         }
     } finally { await context.close(); }
 } finally { await rm(folder, { recursive: true, force: true }); }

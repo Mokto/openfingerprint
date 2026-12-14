@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { capture, validateSample } from './record.mjs';
+import { normalizeBrowser } from '../sdk/src/environment.ts';
 import { analyze, validatePlan } from './analyze.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -118,9 +119,11 @@ async function experiment(index, round, raw, changed = {}, read = () => raw) {
     const result = { ...sdkResult(raw),
         components: Object.fromEntries(['audio', 'canvas', 'fontFallbacks', 'fontPreferences', 'fonts', 'gpu'].map(k => [k, hash(k)])),
         hints: Object.fromEntries(['platform', 'hardware', 'locale', 'display', 'screen', 'browser', 'features', 'media', 'math', 'architecture'].map(k => [k, hash(k === 'browser' ? raw : k)])) };
-    return capture(metadata(index, round), async () => ({ ...result, ...changed }), read);
+    return capture(metadata(index, round), async () => ({ ...result, ...changed }), { environment: { browser: read }, normalizeBrowser });
 }
 const oldHint = browserHint(120), newHint = browserHint(121);
+assert.notEqual(normalizeBrowser(browserHint(120, 'Unknown')), normalizeBrowser(browserHint(121, 'Unknown')));
+assert.equal((await experiment(0, 1, oldHint.replace('Chrome/', 'Firefox/'))).normalizedBrowser, null);
 const first = await experiment(0, 1, oldHint), update = await experiment(0, 2, newHint);
 assert.notEqual(first.fingerprint, update.fingerprint);
 assert(/^[a-f0-9]{64}$/.test(first.normalizedBrowser));
@@ -141,7 +144,7 @@ for (const sample of [partial,
     assert.equal(sample.normalizedBrowser, null);
     assert.equal(sample.fingerprint, first.fingerprint);
 }
-const failed = await capture(metadata(2, 2), async () => { throw Error('private-secret'); }, () => oldHint);
+const failed = await capture(metadata(2, 2), async () => { throw Error('private-secret'); }, { environment: { browser: () => oldHint }, normalizeBrowser });
 assert.equal(failed.normalizedBrowser, null);
 assert.throws(() => analyze(plan, [first, rows[1]], 2), /Mixed/);
 const compared = analyze(plan, [first, update, await experiment(2, 1, browserHint(122)), failed], 2).cohorts[0];

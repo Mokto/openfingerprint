@@ -113,18 +113,19 @@ record with null identities and no exception details.
 
 For an approved study, pre-register this option for every round. Build the browser hint reader
 from the same revision as the SDK with `pnpm --dir sdk exec esbuild src/environment.ts --format=esm --outfile=../.test-results/environment.js`.
-Serve that one extra module at `/study/environment.js`. Import `environment` from it and
-pass `environment.browser` as the third argument to `capture(metadata, collect, environment.browser)`.
-Do not call the reader yourself or log its output. This does not change `collect()`, `identify()`,
-the API or visitor matching.
+Serve that one extra module at `/study/environment.js`. Use `import * as experiment from
+'/study/environment.js'` and pass the module to `capture(metadata, collect, experiment)`.
+Do not log the reader's output. This local study does not call `identify()` or the API.
+The SDK's separate `evaluateBrowserVersion` option uses the same normalization, but its
+server-side diagnostic is scoped to the customer and site, not comparable across studies.
 
 The recorder checks that a second local read hashes to the original browser hint. It removes
 the four-part Chrome, HeadlessChrome or Chromium version from the user agent, normalizes
 known Chrome/Chromium brand versions and the synthetic GREASE brand, and sorts the brands.
 It preserves other browser tokens, unknown brand versions, platform, vendor, plugins and
 all other included evidence. The extra `normalizedBrowser` field is a study-scoped digest
-of the whole alternative, not a browser hint or visitor ID. A failed read, different hint
-or incomplete identity leaves it null. Original samples are unchanged without the option;
+of the whole alternative, not a browser hint or visitor ID. An unsupported user agent,
+failed read, different hint or incomplete identity leaves it null. Original samples are unchanged without the option;
 the analyzer rejects mixing the two modes.
 
 Compare `normalized_browser` against `full`, including missed returns, collision pairs and
@@ -192,10 +193,12 @@ After `pnpm build` and `pnpm --dir sdk exec playwright-core install chromium`, r
 `node evaluation/test-stability.mjs` with Google Chrome installed. CI compares the runner's
 installed Chrome with Playwright's Chromium. To isolate an upgrade within one channel, pass
 paths to two Chrome for Testing executables, older first. The second must support loading
-extensions. The check uses fresh profiles, software rendering and a local test page.
+extensions. The check uses fresh profiles and a local test page. It initializes software
+WebGL before measuring stability, so it does not measure cold-start availability.
 A temporary extension changes actual tab zoom; separate device-scale emulation keeps the
 screen dimensions fixed. Each line reports changed probe names and whether the full and
-experimental digests stayed equal. Incomplete evidence, unstable controls, identical browser
-versions or hiding changes outside the browser hint fail the check. Cross-version drift is
+experimental digests stayed equal. Resetting zoom or scale can itself cause drift, so the
+unchanged controls repeat before either setting changes. Incomplete evidence, unstable
+controls, identical browser versions or hiding changes outside the browser hint fail the check. Cross-version drift is
 reported, not treated as a failed release: channels, engines and rendering can differ.
 These synthetic comparisons do not measure real-device accuracy or compare against a hosted provider.

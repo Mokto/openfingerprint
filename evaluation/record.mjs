@@ -36,20 +36,14 @@ async function digest(text) {
     return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function normalizedBrowser(sample, result, readBrowser) {
+async function normalizedBrowser(sample, result, { environment, normalizeBrowser }) {
     if (!complete(sample)) return null;
-    const raw = readBrowser();
+    const raw = environment.browser();
     // Never combine two different observations if the browser changed between reads.
     if (await digest(raw) !== result.hints.browser) return null;
-    const [ua, vendor, data, plugins] = JSON.parse(raw);
-    const agent = ua.replace(/\b(Chrome|HeadlessChrome|Chromium)\/\d+\.\d+\.\d+\.\d+\b/, '$1');
-    if (data && agent !== ua) {
-        data[0] = data[0].map(([brand, version]) => {
-            if (/^Not[ ()\-.:;=?_/]A[ ()\-.:;=?_/]Brand$/.test(brand)) return ['GREASE'];
-            return ['Chromium', 'Google Chrome', 'HeadlessChrome'].includes(brand) ? [brand] : [brand, version];
-        }).map(pair => JSON.stringify(pair)).sort();
-    }
-    const browser = await digest(JSON.stringify([agent, vendor, data, plugins]));
+    const normalized = normalizeBrowser(raw);
+    if (normalized === raw) return null;
+    const browser = await digest(normalized);
     return digest(JSON.stringify(['openfingerprint:evaluation:browser:v1', sample.study, sample.excluded,
         sample.includedComponents.map(k => [k, result.components[k]]),
         sample.includedHints.map(k => [k, k === 'browser' ? browser : result.hints[k]])]));
@@ -82,13 +76,13 @@ export function validateSample(value) {
     }
     return value;
 }
-export async function capture(value, collect, readBrowser) {
+export async function capture(value, collect, experiment) {
     check(keys(value, metadataKeys), 'Invalid capture metadata');
     metadata(value);
     check(typeof collect === 'function', 'A collector is required');
     const base = { ...value, format: 1, at: new Date().toISOString() };
-    if (readBrowser !== undefined) {
-        check(typeof readBrowser === 'function', 'A browser hint reader is required');
+    if (experiment !== undefined) {
+        check(typeof experiment?.environment?.browser === 'function' && typeof experiment.normalizeBrowser === 'function', 'The SDK environment module is required');
         base.normalizedBrowser = null;
     }
     try {
@@ -105,7 +99,7 @@ export async function capture(value, collect, readBrowser) {
             includedComponents: Object.keys(result.components).filter(name => !excluded.includes(name)).sort(),
             includedHints: Object.keys(result.hints).filter(name => !excluded.includes(name)).sort(),
             excluded, unavailable: { ...result.unavailable } });
-        if (readBrowser) sample.normalizedBrowser = await normalizedBrowser(sample, result, readBrowser).catch(() => null);
+        if (experiment) sample.normalizedBrowser = await normalizedBrowser(sample, result, experiment).catch(() => null);
         return sample;
     } catch {
         return validateSample({ ...base, status: 'failed', schema: null, fingerprint: null, coreFingerprint: null,

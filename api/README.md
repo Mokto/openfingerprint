@@ -191,8 +191,11 @@ The SDK's `identify({ endpoint })` posts its evidence here as JSON in a `text/pl
    `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`. With a
    token, the answer adds `"browserToken"` and the token cookie.
 
-The body may carry `browserToken`, the SDK's stored copy; it is removed before the evidence
-is validated or stored, and any other unknown field is still `invalid_evidence`.
+The body may carry `browserToken`, the SDK's stored copy, and `normalizedBrowserV1`, an
+optional lowercase SHA-256 digest for [browser version evaluation](../sdk/README.md#browser-version-evaluation).
+Both are removed before the evidence is validated. The listener ignores malformed
+diagnostics and stores a valid digest separately with the observation for one hour.
+Other unknown fields still produce `invalid_evidence`. Neither listener returns the digest.
 
 Errors are `{"error":"<reason>"}`: 403 `origin_not_allowed`, 400 `invalid_evidence`,
 429 `rate_limited` and 503 `identify_unavailable` (Redis could not store it); the SDK
@@ -1063,8 +1066,8 @@ The internal listener must remain private; required-scope mode is not authentica
 `replayed` remains an observation-wide lookup signal, not a per-customer visitor key.
 
 PostgreSQL retains visitor references, original component/hint and group hashes,
-exclusion/schema metadata, exact aliases, browser token hashes and migration history until
-explicit deletion.
+exclusion/schema metadata, exact aliases (including optional browser version diagnostics),
+browser token hashes and migration history until explicit deletion.
 There is no 30-day rotation or inactivity expiry. No IP, raw header, raw probe, JA4,
 account, email or behavioral history is copied into this store. Hashes remain
 pseudonymous data, including low-entropy values that can be guessed.
@@ -1148,6 +1151,17 @@ fingerprints and IDs already returned to callers are unchanged.
 Migration 004 adds the `of_browser_tokens` table and changes no existing row. Tokens start
 linking when the next observation of a visitor carries one, so the first visit after the
 upgrade matches as before.
+
+Migration 005 adds a nullable `of_fingerprints.normalized_browser_v1` column for offline
+evaluation only. Deploy API 1.2.0 readers before migrating, then enable the SDK option.
+Rule version 5 makes the same decisions as 4. With complete evidence the API substitutes
+the diagnostic browser hash in a separate digest over the included components, hints,
+schema, exclusions, customer partition and site. It saves only that digest with the
+exact alias on the first qualifying resolution, never on a conflicting visitor. The
+migration does not backfill aliases. Deleting the visitor removes the digest with its
+alias. A matching digest is not evidence that two visitors are the same: the client can
+forge it, and real browser updates can change other probes. It is not a matching index,
+part of a reference profile or included in responses.
 
 To add a rule, add a new numbered SQL migration and register it in `MIGRATIONS` in
 `src/visitor.rs`, implement its bounded comparison and locking, and extend the labelled

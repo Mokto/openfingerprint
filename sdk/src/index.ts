@@ -1,4 +1,4 @@
-import { environment } from './environment';
+import { environment, normalizeBrowser } from './environment';
 import { identityExclusions } from './policy';
 
 import { collectAutomation, isSoftwareRenderer, observeAsyncAutomation, type AutomationEvidence } from './automation';
@@ -530,6 +530,8 @@ export interface IdentifyOptions extends Options {
 	 * Defaults to true; set false where storing an identifier needs consent you don't have.
 	 */
 	persist?: boolean;
+	/** Opt into offline Chromium version-drift evaluation. Off by default and when persist is false. */
+	evaluateBrowserVersion?: boolean;
 }
 export interface Identification {
 	/** Send this to your backend, which passes it to the API's internal `/v1/check`; null if posting failed. */
@@ -562,10 +564,11 @@ const TOKEN = /^[A-Za-z0-9_-]{22}$/;
  * fails; never rejects except for invalid options.
  */
 export async function identify(options: IdentifyOptions): Promise<Identification> {
-	const { endpoint, persist = true, ...rest } = options ?? ({} as IdentifyOptions);
+	const { endpoint, persist = true, evaluateBrowserVersion, ...rest } = options ?? ({} as IdentifyOptions);
 	if (typeof endpoint !== 'string' || !/^https?:\/\/[^/]/.test(endpoint))
 		throw new TypeError('endpoint must be an http(s) URL');
-	const result = await collect(rest);
+	const diagnostic: { normalizedBrowserV1?: string } = {};
+	const result = await collectEvidence(rest, persist && evaluateBrowserVersion === true ? diagnostic : undefined);
 	let stored: string | null = null;
 	if (persist)
 		try {
@@ -584,26 +587,32 @@ export async function identify(options: IdentifyOptions): Promise<Identification
 		}
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), POST_TIMEOUT_MS);
-	const post = (credentials: RequestCredentials, browserToken?: string) =>
+	const post = (credentials: RequestCredentials, browserToken?: string, normalizedBrowserV1?: string) =>
 		fetch(endpoint, {
 			method: 'POST',
 			// text/plain keeps this a simple CORS request, without a preflight round trip.
 			headers: { 'content-type': 'text/plain' },
-			body: JSON.stringify(browserToken ? { ...result, browserToken } : result),
+			body: JSON.stringify({ ...result, browserToken, normalizedBrowserV1 }),
 			credentials,
 			signal: controller.signal
 		});
 	try {
 		let response: Response;
 		if (!persist) response = await post('omit');
-		else
+		else {
 			try {
-				response = await post('include', stored ?? undefined);
+				response = await post('include', stored ?? undefined, diagnostic.normalizedBrowserV1);
 			} catch (error) {
 				// An API older than 1.1 refuses credentials and the token field.
 				if (controller.signal.aborted) throw error;
+				delete diagnostic.normalizedBrowserV1;
 				response = await post('omit');
 			}
+			// API 1.1 rejects new fields before storing the identification.
+			if (diagnostic.normalizedBrowserV1 && response.status === 400 &&
+				(await response.json()).error === 'invalid_evidence')
+				response = await post('include', stored ?? undefined);
+		}
 		const { identificationId, browserToken } = response.ok ? await response.json() : {};
 		if (persist && typeof browserToken === 'string' && TOKEN.test(browserToken))
 			try {
@@ -625,6 +634,10 @@ export async function identify(options: IdentifyOptions): Promise<Identification
 }
 
 export async function collect(options: Options = {}): Promise<Result> {
+	return collectEvidence(options);
+}
+
+async function collectEvidence(options: Options, diagnostic?: { normalizedBrowserV1?: string }): Promise<Result> {
 	const { timeoutMs = 2000 } = options;
 	if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000)
 		throw new RangeError('timeoutMs must be between 1 and 5000');
@@ -653,6 +666,7 @@ export async function collect(options: Options = {}): Promise<Result> {
 		durationMs: 0,
 		timings: {}
 	};
+	let browser: string | undefined;
 	const excluded = new Set(result.excluded);
 	const asyncAutomation = observeAsyncAutomation(controller.signal);
 	const tampering = observeTampering(controller.signal);
@@ -677,6 +691,7 @@ export async function collect(options: Options = {}): Promise<Result> {
 					if (expired()) return { status: 'timeout' };
 					if (value === unsupported) return { status: 'unsupported' };
 					if (value === unstable) return { status: 'unstable' };
+					if (diagnostic && name === 'browser' && typeof value === 'string') browser = value;
 					const digest = await hash(value);
 					return expired() ? { status: 'timeout' } : { hash: digest };
 				})
@@ -735,6 +750,21 @@ export async function collect(options: Options = {}): Promise<Result> {
 		// Diagnostic timeouts must not erase an already-computed identity.
 		for (const name of result.excluded) if (name !== 'audio') await run(name);
 		if (excluded.has('audio')) await run('audio');
+		if (diagnostic && browser && result.fingerprint && result.coreFingerprint && !expired() &&
+			Object.keys(result.unavailable).every(name => excluded.has(name as Name))) {
+			try {
+				const normalized = normalizeBrowser(browser);
+				if (normalized !== browser) {
+					const digest = await Promise.race([
+						hash(normalized),
+						new Promise<undefined>(resolve => controller.signal.addEventListener('abort', () => resolve(undefined), { once: true }))
+					]);
+					if (digest && !expired()) diagnostic.normalizedBrowserV1 = digest;
+				}
+			} catch {
+				// Optional diagnostics must never prevent an identification.
+			}
+		}
 		result.behavior = collectBehavior();
 		result.durationMs = Math.round((performance.now() - start) * 10) / 10;
 		return result;
