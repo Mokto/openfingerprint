@@ -288,6 +288,18 @@ try {
 	const cookieOnly = await identifyWith({ cookie: `__Host-openfingerprint=${token}` });
 	assert.equal(cookieOnly.body.browserToken, token, 'the cookie alone restores a lost storage copy');
 	assert.deepEqual(cookieOnly.record.browserTokens, [tokenHash(token)]);
+	phase = 'normalized browser is optional, private and separate from legacy evidence';
+	for (const value of [digest('normalized'), 'not a digest', 'A'.repeat(64), { raw: 'invalid' }]) {
+		const posted = await post(JSON.stringify({ ...JSON.parse(evidence()), normalizedBrowserV1: value }), allowed);
+		assert.equal(posted.status, 200);
+		const saved = JSON.parse(store.get('openfingerprint:identification:v1:' + digest(JSON.parse(posted.text).identificationId)));
+		assert(!('normalizedBrowserV1' in saved.evidence));
+		assert.equal(saved.normalizedBrowserV1, value === digest('normalized') ? value : undefined);
+		const result = await check({ identificationId: JSON.parse(posted.text).identificationId, detail: true });
+		assert.equal(result.body.identification.status, 'ok');
+		assert(!JSON.stringify(result.body).includes('normalizedBrowserV1'));
+		assert(!posted.text.includes('normalizedBrowserV1'));
+	}
 	assert.equal((await post(JSON.stringify({ ...JSON.parse(evidence()), unknownField: 1 }), allowed)).status, 400, 'other unknown fields are still invalid evidence');
 
 	phase = 'rate limit and metrics';

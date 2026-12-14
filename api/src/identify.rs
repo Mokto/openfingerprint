@@ -128,6 +128,8 @@ pub struct Record {
     /// `browser_token_hash` of the browser's stored tokens, cookie first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browser_tokens: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_browser_v1: Option<String>,
 }
 
 /// Salted with the page origin, so one browser's token hashes differently on every site.
@@ -708,6 +710,15 @@ async fn create(
         );
     }
     let mut evidence: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let normalized_browser_v1 = evidence
+        .as_object_mut()
+        .and_then(|evidence| evidence.remove("normalizedBrowserV1"))
+        .and_then(|value| {
+            value
+                .as_str()
+                .filter(|s| crate::check::is_hex(s, 64))
+                .map(str::to_owned)
+        });
     let stored = evidence
         .as_object_mut()
         .and_then(|evidence| evidence.remove("browserToken"))
@@ -742,6 +753,7 @@ async fn create(
         ja4: peer.ja4.clone(),
         origin: origin_key,
         browser_tokens,
+        normalized_browser_v1,
         created_at_ms: now_ms(),
         namespace: identify
             .state

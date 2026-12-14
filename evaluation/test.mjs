@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { capture, validateSample } from './record.mjs';
+import { normalizeBrowser } from '../sdk/src/environment.ts';
 import { analyze, validatePlan } from './analyze.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -109,6 +110,53 @@ assert.throws(() => analyze(plan, rows, 4));
 assert.throws(() => validatePlan({ ...plan, targets: [...targets, targets[0]] }));
 assert.throws(() => validatePlan({ ...plan, schema: 4 }));
 assert.throws(() => validatePlan({ ...plan, targets: [...targets.slice(0, 3), { ...targets[3], device: deviceA }] }));
+
+const browserHint = (major, brand = 'Google Chrome', os = 'Linux', plugins = []) => JSON.stringify([
+    `Mozilla/5.0 (${os}) Chrome/${major}.0.0.0 Safari/537.36`, 'Google Inc.',
+    [major === 120 ? [['Not A;Brand', '99'], [brand, '120']] : [[brand, String(major)], ['Not/A)Brand', '24']], false, os], plugins
+]);
+async function experiment(index, round, raw, changed = {}, read = () => raw) {
+    const result = { ...sdkResult(raw),
+        components: Object.fromEntries(['audio', 'canvas', 'fontFallbacks', 'fontPreferences', 'fonts', 'gpu'].map(k => [k, hash(k)])),
+        hints: Object.fromEntries(['platform', 'hardware', 'locale', 'display', 'screen', 'browser', 'features', 'media', 'math', 'architecture'].map(k => [k, hash(k === 'browser' ? raw : k)])) };
+    return capture(metadata(index, round), async () => ({ ...result, ...changed }), { environment: { browser: read }, normalizeBrowser });
+}
+const oldHint = browserHint(120), newHint = browserHint(121);
+assert.notEqual(normalizeBrowser(browserHint(120, 'Unknown')), normalizeBrowser(browserHint(121, 'Unknown')));
+assert.equal((await experiment(0, 1, oldHint.replace('Chrome/', 'Firefox/'))).normalizedBrowser, null);
+const first = await experiment(0, 1, oldHint), update = await experiment(0, 2, newHint);
+assert.notEqual(first.fingerprint, update.fingerprint);
+assert(/^[a-f0-9]{64}$/.test(first.normalizedBrowser));
+assert(first.normalizedBrowser === update.normalizedBrowser);
+assert(!JSON.stringify(first).includes('Chrome'));
+assert(!Object.hasOwn(rows[0], 'normalizedBrowser'));
+for (const other of [browserHint(121, 'Microsoft Edge'), browserHint(121, 'Google Chrome', 'Windows'),
+    browserHint(121, 'Google Chrome', 'Linux', [['PDF']]), oldHint.replace('Google Inc.', 'Other')]) {
+    const sample = await experiment(0, 2, other);
+    assert(sample.normalizedBrowser && sample.normalizedBrowser !== first.normalizedBrowser);
+}
+const excludedCandidate = await experiment(0, 2, oldHint, { excluded: ['screen', 'audio', 'canvas'] });
+assert(excludedCandidate.normalizedBrowser && excludedCandidate.normalizedBrowser !== first.normalizedBrowser);
+const partial = await experiment(0, 2, oldHint, { components: { canvas: hash('canvas') } });
+for (const sample of [partial,
+    await experiment(0, 2, oldHint, {}, () => newHint),
+    await experiment(0, 2, oldHint, {}, () => { throw Error('private-secret'); })]) {
+    assert.equal(sample.normalizedBrowser, null);
+    assert.equal(sample.fingerprint, first.fingerprint);
+}
+const failed = await capture(metadata(2, 2), async () => { throw Error('private-secret'); }, { environment: { browser: () => oldHint }, normalizeBrowser });
+assert.equal(failed.normalizedBrowser, null);
+assert.throws(() => analyze(plan, [first, rows[1]], 2), /Mixed/);
+const compared = analyze(plan, [first, update, await experiment(2, 1, browserHint(122)), failed], 2).cohorts[0];
+assert.equal(compared.full.false_merges.colliding_device_pairs, 0);
+assert.equal(compared.rounds[1].normalized_browser_returns.matched, 1);
+assert.equal(compared.normalized_browser.missing_ids, 1);
+assert.equal(compared.full.returns.matched, 0);
+assert.equal(compared.normalized_browser.returns.matched, 1);
+assert.equal(compared.normalized_browser.false_merges.colliding_device_pairs, 1);
+assert(!JSON.stringify(compared).includes(first.normalizedBrowser));
+assert.throws(() => validateSample({ ...first, normalizedBrowser: 'private-secret' }));
+assert.throws(() => validateSample({ ...rows[0], normalizedBrowser: first.normalizedBrowser }));
 
 const directory = await mkdtemp(join(tmpdir(), 'openfingerprint-evaluation-'));
 try {

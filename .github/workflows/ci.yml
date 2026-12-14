@@ -26,6 +26,8 @@ jobs:
       - run: pnpm build
       - run: pnpm --dir sdk exec playwright-core install --with-deps chromium firefox webkit
       - run: pnpm test
+      - name: Compare the runner's Chrome with Playwright Chromium, page zoom and display scale
+        run: node evaluation/test-stability.mjs
   api:
     runs-on: ubuntu-26.04
     timeout-minutes: 15

@@ -225,6 +225,7 @@ mod tests {
             created_at_ms: crate::check::tests::now_ms() - 1_500,
             namespace: None,
             browser_tokens: Vec::new(),
+            normalized_browser_v1: None,
         }
     }
 

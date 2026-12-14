@@ -322,6 +322,7 @@ pub(crate) fn visitor_profile(value: serde_json::Value) -> Option<crate::visitor
         hints: included(evidence.hints),
         identity_groups,
         locale_signature,
+        normalized_browser_v1: None,
         excluded,
     })
 }
@@ -802,7 +803,7 @@ fn name(s: &str) -> bool {
 fn ms(v: f64) -> bool {
     v.is_finite() && (0.0..=60000.0).contains(&v)
 }
-fn is_hex(s: &str, len: usize) -> bool {
+pub(crate) fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -938,6 +939,7 @@ pub(crate) mod tests {
             created_at_ms: now_ms() - 1_500,
             namespace: None,
             browser_tokens: Vec::new(),
+            normalized_browser_v1: None,
         };
         let id = "AbCdEfGhIjKlMnOpQrStU_";
         let curl = "t13d4907h2_0d8feac7bc37_7395dae3b2f3";

@@ -97,6 +97,7 @@ pub(crate) fn record() -> crate::identify::Record {
         namespace: Some("study".into()),
         created_at_ms: crate::check::tests::now_ms(),
         browser_tokens: Vec::new(),
+        normalized_browser_v1: None,
     }
 }
 
@@ -140,7 +141,7 @@ async fn browser_tokens_keep_a_drifted_browser_without_joining_visitors() {
             first.visitor_id.as_ref(),
             first.rule_version
         ),
-        (Some("exact"), before.visitor_id.as_ref(), 4)
+        (Some("exact"), before.visitor_id.as_ref(), 5)
     );
     let mut later = drifted.clone();
     change(&mut later, "hints", "browser", "a newer version");
@@ -178,9 +179,20 @@ async fn browser_tokens_keep_a_drifted_browser_without_joining_visitors() {
         .resolve(None, "owner", &with_tokens(lookalike.clone(), &["token-b"]))
         .await;
     assert_eq!(owner.method.as_deref(), Some("new"));
-    let token_wins = store
-        .resolve(None, "token-wins", &with_tokens(record(), &["token-b"]))
-        .await;
+    let mut conflicting = with_tokens(record(), &["token-b"]);
+    conflicting.normalized_browser_v1 = Some(crate::check::sha256("other browser"));
+    let token_wins = store.resolve(None, "token-wins", &conflicting).await;
+    let client = store.pool.get().await.unwrap();
+    let annotated: i64 = client
+        .query_one(
+            "SELECT count(normalized_browser_v1) FROM of_fingerprints",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(annotated, 0);
+    drop(client);
     assert_eq!(token_wins.method.as_deref(), Some(BROWSER_TOKEN_RULE));
     assert_eq!(token_wins.visitor_id, owner.visitor_id);
     assert_eq!(
@@ -223,6 +235,7 @@ async fn browser_tokens_keep_a_drifted_browser_without_joining_visitors() {
     change(&mut fresh, "components", "audio", "a fresh browser");
     let incomplete = {
         let mut r = with_tokens(fresh.clone(), &["token-a"]);
+        r.normalized_browser_v1 = Some(crate::check::sha256("normalized"));
         r.evidence["components"]
             .as_object_mut()
             .unwrap()
@@ -279,6 +292,80 @@ fn rehash(evidence: &mut Value) {
 fn change(record: &mut crate::identify::Record, section: &str, name: &str, value: &str) {
     record.evidence[section][name] = crate::check::sha256(value).into();
     rehash(&mut record.evidence);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn normalized_browser_is_scoped_diagnostic_only() {
+    let db = Database::new().await;
+    let store = db.store("study");
+    store.migrate_to(4).await.unwrap();
+    let original = store.resolve(None, "old", &record()).await;
+    assert_eq!(original.rule_version, 4);
+    store.migrate().await.unwrap();
+    let client = store.pool.get().await.unwrap();
+    let signature = |decision: &Decision| {
+        let client = &client;
+        let visitor = decision.visitor_id.clone().unwrap();
+        async move {
+            client
+                .query_one(
+                    "SELECT normalized_browser_v1 FROM of_fingerprints WHERE visitor_id=$1",
+                    &[&visitor],
+                )
+                .await
+                .unwrap()
+                .get::<_, Option<String>>(0)
+        }
+    };
+    assert_eq!(signature(&original).await, None);
+    let mut baseline = record();
+    baseline.normalized_browser_v1 = Some(crate::check::sha256("browser family"));
+    let current = store.resolve(None, "current", &baseline).await;
+    assert_eq!(current.visitor_id, original.visitor_id);
+    assert_eq!(current.method.as_deref(), Some("exact"));
+    let digest = signature(&current).await.unwrap();
+    assert_ne!(Some(digest.clone()), baseline.normalized_browser_v1);
+    let mut update = baseline.clone();
+    change(&mut update, "hints", "browser", "browser update");
+    let split = store.resolve(None, "update", &update).await;
+    assert_ne!(split.visitor_id, original.visitor_id);
+    assert_eq!(split.method.as_deref(), Some("new"));
+    assert_eq!(signature(&split).await.as_ref(), Some(&digest));
+    change(&mut update, "hints", "screen", "another screen");
+    let screen = store.resolve(None, "screen", &update).await;
+    assert_ne!(signature(&screen).await.unwrap(), digest);
+    let mut site = baseline.clone();
+    site.origin = "https://elsewhere.example.test".into();
+    let elsewhere = store.resolve(None, "current", &site).await;
+    assert_ne!(signature(&elsewhere).await.unwrap(), digest);
+    let other = store.resolve(Some("other"), "current", &baseline).await;
+    assert_ne!(signature(&other).await.unwrap(), digest);
+    baseline.normalized_browser_v1 = Some(crate::check::sha256("forged"));
+    let repeat = store.resolve(None, "repeat", &baseline).await;
+    assert_eq!(signature(&repeat).await.unwrap(), digest);
+    assert_eq!(store.resolve(None, "old", &baseline).await, original);
+    assert!(!serde_json::to_string(&repeat).unwrap().contains(&digest));
+    let missing = store.resolve(None, "legacy", &record()).await;
+    assert_eq!(missing.visitor_id, original.visitor_id);
+    assert_eq!(signature(&missing).await.unwrap(), digest);
+    assert!(
+        store
+            .delete_visitor(None, original.visitor_id.as_deref().unwrap())
+            .await
+            .unwrap()
+    );
+    let remaining: i64 = client
+        .query_one(
+            "SELECT count(*) FROM of_fingerprints WHERE normalized_browser_v1=$1",
+            &[&digest],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(remaining, 1, "only the other visitor retains the digest");
+    drop(client);
+    db.cleanup().await;
 }
 
 #[test]

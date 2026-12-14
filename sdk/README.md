@@ -89,12 +89,29 @@ Options:
 | `endpoint`  | required | The API's public `/v1/identify` URL, on your own domain or the hosted one.   |
 | `timeoutMs` | `2000`   | Cooperative collection budget, from 1 to 5000 ms. Native calls can overrun it. |
 | `persist`   | `true`   | Keep the [browser token](#browser-token). `false` sends no cookie and neither reads nor writes storage. |
+| `evaluateBrowserVersion` | `false` | Opt into [browser version evaluation](#browser-version-evaluation) on supported Chromium clients. Also disabled by `persist: false`. |
 
 `identify()` collects, then posts the evidence as JSON in a `text/plain` request, so there
 is no CORS preflight. Posting gives up after 3 seconds, so `identify()` can take up to
 3 seconds longer than `timeoutMs`. It resolves with `identificationId: null` when posting
 fails (network, ad blocker, rate limit or an unavailable API) and rejects only for invalid
 options. Add the endpoint's origin to your page's `connect-src` Content Security Policy.
+
+### Browser version evaluation
+
+Upgrade the API to 1.2.0 first. For an authorized study, set `evaluateBrowserVersion: true`
+on `identify()`. The SDK reuses the browser reading to hash a version-normalized variant.
+It removes the four-part Chrome, HeadlessChrome or Chromium version, normalizes known
+Chromium and Chrome brand versions and the synthetic GREASE brand, and sorts the brands.
+It preserves other browser tokens, unknown brand versions, platform, vendor and plugins.
+The extra `normalizedBrowserV1` digest is sent only with complete included evidence and
+within the existing collection budget. API 1.1 rejects the field before storing the post;
+the SDK retries that rejection once without it, within the same posting deadline.
+
+This adds no storage on the device. It leaves `collect()`, the identity hashes and the
+`identify()` response unchanged. The API can retain a separate, pseudonymous, site- and
+customer-scoped diagnostic with the exact alias until deletion. Disclose this processing
+before enabling it. It is not used to match visitors or returned by a check.
 
 ### Browser token
 

@@ -16,11 +16,12 @@ use crate::check::ApiError;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MIGRATION_LOCK: i64 = 0x4f46505649534954;
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("../migrations/001_visitors.sql"),
     include_str!("../migrations/002_locale_rule.sql"),
     include_str!("../migrations/003_retire_locale_rule.sql"),
     include_str!("../migrations/004_browser_tokens.sql"),
+    include_str!("../migrations/005_normalized_browser.sql"),
 ];
 const LOCALE_RULE: &str = "locale-v1";
 const BROWSER_TOKEN_RULE: &str = "browser-token";
@@ -37,6 +38,8 @@ pub(crate) struct Profile {
     pub excluded: Vec<String>,
     pub identity_groups: BTreeMap<String, String>,
     pub locale_signature: Option<String>,
+    #[serde(skip)]
+    pub normalized_browser_v1: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -259,7 +262,26 @@ impl Store {
         let Some(expires) = expires.and_then(|value| i64::try_from(value).ok()) else {
             return Decision::unknown("invalid_observation_time");
         };
-        let profile = crate::check::visitor_profile(record.evidence.clone());
+        let mut profile = crate::check::visitor_profile(record.evidence.clone());
+        if let Some(profile) = &mut profile
+            && let Some(browser) = &record.normalized_browser_v1
+            && crate::check::is_hex(browser, 64)
+        {
+            let mut hints = profile.hints.clone();
+            hints.insert("browser".into(), browser.clone());
+            profile.normalized_browser_v1 = Some(crate::check::sha256(
+                &serde_json::json!([
+                    "openfingerprint:evaluation:browser:v1",
+                    namespace,
+                    site,
+                    profile.schema_version,
+                    profile.excluded,
+                    profile.components,
+                    hints
+                ])
+                .to_string(),
+            ));
+        }
         match tokio::time::timeout(
             TIMEOUT,
             self.resolve_inner(
@@ -438,8 +460,19 @@ impl Store {
                 visitor
             }
         };
-        transaction.execute("INSERT INTO of_fingerprints (namespace, site, schema_version, fingerprint, visitor_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-            &[&namespace, &site, &profile.schema_version, &profile.fingerprint, &visitor]).await.map_err(|_| ())?;
+        if version >= 5
+            && let Some(signature) = &profile.normalized_browser_v1
+        {
+            // A token can select a different visitor from the existing exact alias. Never annotate that other visitor.
+            transaction.execute("INSERT INTO of_fingerprints (namespace, site, schema_version, fingerprint, visitor_id, normalized_browser_v1)
+                VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (namespace, site, schema_version, fingerprint)
+                DO UPDATE SET normalized_browser_v1 = EXCLUDED.normalized_browser_v1
+                WHERE of_fingerprints.visitor_id = EXCLUDED.visitor_id AND of_fingerprints.normalized_browser_v1 IS NULL",
+                &[&namespace, &site, &profile.schema_version, &profile.fingerprint, &visitor, &signature]).await.map_err(|_| ())?;
+        } else {
+            transaction.execute("INSERT INTO of_fingerprints (namespace, site, schema_version, fingerprint, visitor_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+                &[&namespace, &site, &profile.schema_version, &profile.fingerprint, &visitor]).await.map_err(|_| ())?;
+        }
         if !tokens.is_empty() {
             transaction.execute("INSERT INTO of_browser_tokens (namespace, site, token_hash, visitor_id) SELECT $1, $2, token, $4 FROM unnest($3::text[]) AS token ON CONFLICT DO NOTHING",
                 &[&namespace, &site, &tokens, &visitor]).await.map_err(|_| ())?;
