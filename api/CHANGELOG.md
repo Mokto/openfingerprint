@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.2](https://github.com/Mokto/openfingerprint/compare/api-v1.2.1...api-v1.2.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **data:** refresh open domain snapshot (2026-12-21) ([#178](https://github.com/Mokto/openfingerprint/issues/178)) ([4516c0c](https://github.com/Mokto/openfingerprint/commit/4516c0cc7e80003e1ab55c3cbf18f6692955644b))
+* **deps:** update connectrpc and buffa to 0.10 ([#177](https://github.com/Mokto/openfingerprint/issues/177)) ([1375abf](https://github.com/Mokto/openfingerprint/commit/1375abff21ec8fd3079234c0c636c5c39171bfda))
+
 ## [1.2.1](https://github.com/Mokto/openfingerprint/compare/api-v1.2.0...api-v1.2.1) (2026-12-15)
 
 
