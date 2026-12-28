@@ -141,7 +141,7 @@ async fn browser_tokens_keep_a_drifted_browser_without_joining_visitors() {
             first.visitor_id.as_ref(),
             first.rule_version
         ),
-        (Some("exact"), before.visitor_id.as_ref(), 5)
+        (Some("exact"), before.visitor_id.as_ref(), 6)
     );
     let mut later = drifted.clone();
     change(&mut later, "hints", "browser", "a newer version");
@@ -723,17 +723,11 @@ async fn migrations_preserve_ids_frozen_decisions_and_ambiguous_roots() {
         .await
         .unwrap();
     assert!(store.migrate().await.is_err());
-    let add = "INSERT INTO of_migrations VALUES ($1, 'future')";
     client
-        .execute(add, &[&(READABLE_VERSION as i32)])
-        .await
-        .unwrap();
-    assert_eq!(
-        store.resolve(None, "next-revision", &baseline).await.status,
-        "resolved"
-    );
-    client
-        .execute(add, &[&(READABLE_VERSION as i32 + 1)])
+        .execute(
+            "INSERT INTO of_migrations VALUES ($1, 'future')",
+            &[&(MIGRATIONS.len() as i32 + 1)],
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1073,7 +1067,8 @@ async fn independently_labelled_synthetic_cases_expose_splits_and_indistinguisha
     db.cleanup().await;
 }
 
-async fn call_delete(
+async fn call(
+    endpoint: &str,
     state: &std::sync::Arc<crate::check::AppState>,
     origin: bool,
     body: Value,
@@ -1087,7 +1082,12 @@ async fn call_delete(
     let request = request
         .body(axum::body::Body::from(body.to_string()))
         .unwrap();
-    let response = match delete(axum::extract::State(state.clone()), request).await {
+    let state = axum::extract::State(state.clone());
+    let result = match endpoint {
+        "delete" => delete(state, request).await,
+        _ => hold(state, request).await,
+    };
+    let response = match result {
         Ok(response) => response,
         Err(error) => axum::response::IntoResponse::into_response(error),
     };
@@ -1099,17 +1099,10 @@ async fn call_delete(
 }
 
 #[tokio::test]
-async fn deletion_endpoint_validates_before_touching_the_store() {
+async fn deletion_and_hold_endpoints_validate_before_touching_the_store() {
     let id = crate::identify::new_id().unwrap();
     let mut state = crate::check::tests::state();
-    let state_without_store = std::sync::Arc::new(crate::check::tests::state());
-    assert_eq!(
-        call_delete(&state_without_store, false, json!({"visitorId": id})).await,
-        (
-            axum::http::StatusCode::NOT_FOUND,
-            json!({"error": "not_configured"})
-        )
-    );
+    let without_store = std::sync::Arc::new(crate::check::tests::state());
     state.visitors = Some(
         Store::new(
             Config::new(),
@@ -1121,26 +1114,40 @@ async fn deletion_endpoint_validates_before_touching_the_store() {
         .unwrap(),
     );
     let state = std::sync::Arc::new(state);
-    assert_eq!(
-        call_delete(&state, true, json!({"visitorId": id, "visitorScope": "a"}))
-            .await
-            .1,
-        json!({"error": "origin_not_allowed"})
-    );
-    for body in [
-        json!({"visitorId": id}),
-        json!({"visitorId": id, "visitorScope": "not valid"}),
-        json!({"visitorId": "short", "visitorScope": "a"}),
-        json!({"visitorId": id, "visitorScope": "a", "extra": 1}),
-        json!({"visitorScope": "a"}),
-    ] {
+    for endpoint in ["delete", "hold"] {
         assert_eq!(
-            call_delete(&state, false, body).await,
+            call(endpoint, &without_store, false, json!({"visitorId": id})).await,
             (
-                axum::http::StatusCode::BAD_REQUEST,
-                json!({"error": "invalid_request"})
+                axum::http::StatusCode::NOT_FOUND,
+                json!({"error": "not_configured"})
             )
         );
+        assert_eq!(
+            call(
+                endpoint,
+                &state,
+                true,
+                json!({"visitorId": id, "visitorScope": "a"})
+            )
+            .await
+            .1,
+            json!({"error": "origin_not_allowed"})
+        );
+        for body in [
+            json!({"visitorId": id}),
+            json!({"visitorId": id, "visitorScope": "not valid"}),
+            json!({"visitorId": "short", "visitorScope": "a"}),
+            json!({"visitorId": id, "visitorScope": "a", "extra": 1}),
+            json!({"visitorScope": "a"}),
+        ] {
+            assert_eq!(
+                call(endpoint, &state, false, body).await,
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    json!({"error": "invalid_request"})
+                )
+            );
+        }
     }
 }
 
@@ -1289,6 +1296,202 @@ async fn deletion_racing_a_resolve_never_leaves_a_decision_for_the_deleted_visit
             .unwrap()
             .get(0);
         assert_eq!(orphans, 0, "round {round}");
+    }
+    db.cleanup().await;
+}
+
+#[test]
+fn retention_is_off_unless_set_to_30_to_3650_days() {
+    for value in [None, Some("")] {
+        assert_eq!(parse_retention(value), Ok(None));
+    }
+    for days in [30, 365, 3650] {
+        assert_eq!(parse_retention(Some(&days.to_string())), Ok(Some(days)));
+    }
+    for value in ["0", "29", "3651", "-30", "30.5", "30d", " 30", "forever"] {
+        assert!(parse_retention(Some(value)).is_err(), "{value}");
+    }
+}
+
+async fn execute(store: &Store, sql: &str, visitor: &str) -> u64 {
+    store
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .execute(sql, &[&visitor])
+        .await
+        .unwrap()
+}
+
+async fn count(store: &Store, table: &str, visitor: &str) -> i64 {
+    store
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            &format!("SELECT count(*) FROM {table} WHERE visitor_id = $1"),
+            &[&visitor],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+const UNSEEN_FOR_40_DAYS: &str =
+    "UPDATE of_visitors SET last_seen_at = now() - interval '40 days' WHERE visitor_id = $1";
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn reconciling_an_existing_visitor_records_it_to_day_precision() {
+    let db = Database::new().await;
+    let store = db.store("study");
+    store.migrate().await.unwrap();
+    let observation = with_tokens(record(), &["token-a"]);
+    let visitor = store
+        .resolve(None, "first", &observation)
+        .await
+        .visitor_id
+        .unwrap();
+    let recent = "SELECT 1 FROM of_visitors WHERE visitor_id = $1 AND last_seen_at > now() - interval '1 minute'";
+    assert_eq!(execute(&store, recent, &visitor).await, 1);
+
+    execute(&store, UNSEEN_FOR_40_DAYS, &visitor).await;
+    assert_eq!(
+        store
+            .resolve(None, "again", &record())
+            .await
+            .method
+            .as_deref(),
+        Some("exact")
+    );
+    assert_eq!(execute(&store, recent, &visitor).await, 1);
+
+    execute(&store, UNSEEN_FOR_40_DAYS, &visitor).await;
+    let mut drifted = observation.clone();
+    change(&mut drifted, "components", "canvas", "a browser update");
+    let linked = store.resolve(None, "linked", &drifted).await;
+    assert_eq!(linked.method.as_deref(), Some(BROWSER_TOKEN_RULE));
+    assert_eq!(execute(&store, recent, &visitor).await, 1);
+
+    execute(
+        &store,
+        "UPDATE of_visitors SET last_seen_at = now() - interval '12 hours' WHERE visitor_id = $1",
+        &visitor,
+    )
+    .await;
+    store.resolve(None, "same-day", &record()).await;
+    assert_eq!(
+        execute(&store, recent, &visitor).await,
+        0,
+        "no write within a day"
+    );
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn unused_visitors_expire_unless_held_or_seen() {
+    let db = Database::new().await;
+    let mut store = db.store("study");
+    store.migrate().await.unwrap();
+    let mut unused = Vec::new();
+    for scope in ["unused", "held", "recent", "busy"] {
+        let visitor = store
+            .resolve(Some(scope), "first", &with_tokens(record(), &["token-a"]))
+            .await
+            .visitor_id
+            .unwrap();
+        if scope != "recent" {
+            execute(&store, UNSEEN_FOR_40_DAYS, &visitor).await;
+        }
+        unused.push(visitor);
+    }
+    let [unused, held, recent, busy] = unused.try_into().unwrap();
+    for (scope, id) in [
+        (Some("unused"), held.as_str()),
+        (None, held.as_str()),
+        (Some("held"), unused.as_str()),
+    ] {
+        assert_eq!(store.hold_visitor(scope, id).await, Ok(false));
+    }
+    for _ in 0..2 {
+        assert_eq!(store.hold_visitor(Some("held"), &held).await, Ok(true));
+    }
+    assert_eq!(store.expire().await, Ok(0), "retention is off by default");
+
+    store.retention_days = Some(30);
+    let mut client = store.pool.get().await.unwrap();
+    let touching = client.transaction().await.unwrap();
+    touching
+        .execute(
+            "UPDATE of_visitors SET last_seen_at = now() WHERE visitor_id = $1",
+            &[&busy],
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.expire().await, Ok(1));
+    touching.commit().await.unwrap();
+    drop(client);
+    assert_eq!(store.expire().await, Ok(0));
+    for table in ["of_visitors", "of_fingerprints", "of_browser_tokens"] {
+        assert_eq!(count(&store, table, &unused).await, 0, "{table}");
+        for id in [&held, &recent, &busy] {
+            assert_eq!(count(&store, table, id).await, 1, "{table}");
+        }
+    }
+    let returning = store.resolve(Some("unused"), "later", &record()).await;
+    assert_eq!(returning.method.as_deref(), Some("new"));
+    assert_eq!(store.delete_visitor(Some("held"), &held).await, Ok(true));
+
+    let client = store.pool.get().await.unwrap();
+    client
+        .batch_execute("INSERT INTO of_visitors (namespace, site, visitor_id, profile, last_seen_at) SELECT 'bulk', 'site', n::text, '{}', now() - interval '31 days' FROM generate_series(1, 1001) AS n")
+        .await
+        .unwrap();
+    assert_eq!(store.expire().await, Ok(1000));
+    assert_eq!(store.expire().await, Ok(1));
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn revision_5_databases_keep_resolving_and_cannot_hold_or_expire() {
+    let db = Database::new().await;
+    let mut store = db.store("study");
+    store.migrate_to(5).await.unwrap();
+    store.retention_days = Some(30);
+    let first = store.resolve(None, "first", &record()).await;
+    let again = store.resolve(None, "again", &record()).await;
+    assert_eq!(
+        (again.rule_version, &again.visitor_id),
+        (5, &first.visitor_id)
+    );
+    assert_eq!(again.method.as_deref(), Some("exact"));
+    assert_eq!(store.expire().await, Ok(0));
+    let visitor = first.visitor_id.unwrap();
+    assert_eq!(store.hold_visitor(None, &visitor).await, Err(()));
+    let mut state = crate::check::tests::state();
+    state.visitors = Some(db.store("study"));
+    let state = std::sync::Arc::new(state);
+    let body = json!({"visitorId": visitor});
+    assert_eq!(
+        call("hold", &state, false, body.clone()).await,
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": "unavailable"})
+        )
+    );
+    store.migrate().await.unwrap();
+    for held in [true, false] {
+        if !held {
+            assert_eq!(store.delete_visitor(None, &visitor).await, Ok(true));
+        }
+        assert_eq!(
+            call("hold", &state, false, body.clone()).await,
+            (axum::http::StatusCode::OK, json!({"held": held}))
+        );
     }
     db.cleanup().await;
 }

@@ -16,6 +16,8 @@ postgres:
   namespace: ""
   visitorScope: ""
   requireVisitorScope: false
+  # Delete visitors not seen for this many days (30-3650) unless held. Empty keeps them.
+  visitorRetentionDays: ""
   existingSecret: ""
   urlKey: url
   passwordKey: ""

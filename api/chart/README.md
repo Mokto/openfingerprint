@@ -120,7 +120,9 @@ identifications.
 
 ## PostgreSQL visitor identities
 
-Visitor IDs and exact aliases have **no automatic expiry**. See
+Visitor IDs and exact aliases have **no automatic expiry** by default. Set
+`postgres.visitorRetentionDays` (30–3650) to delete
+[unused visitors](../README.md#retention-and-holds) that are not held. See
 [matching, retention, isolation and migrations](../README.md#visitor-reconciliation)
 before enabling this storage. Defaults leave reconciliation off: checks return verdicts
 but no browser identity. Profile hashes are never returned, even with detail. The SDK
