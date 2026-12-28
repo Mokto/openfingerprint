@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.0](https://github.com/Mokto/openfingerprint/compare/api-v1.2.4...api-v1.3.0) (2026-12-28)
+
+
+### Features
+
+* **api:** add opt-in expiry of unused visitors, with per-visitor holds ([#182](https://github.com/Mokto/openfingerprint/issues/182)) ([cafe8ad](https://github.com/Mokto/openfingerprint/commit/cafe8ad2cdebd8556d934c827af9ae176b157645))
+
+
+### Bug Fixes
+
+* **data:** refresh open domain snapshot (2026-12-28) ([#185](https://github.com/Mokto/openfingerprint/issues/185)) ([5d36096](https://github.com/Mokto/openfingerprint/commit/5d360969ba16c27b8ea2ec8c6ab27b9c234589cf))
+* **data:** renew reviewed domain sources (2026-12-28) ([#186](https://github.com/Mokto/openfingerprint/issues/186)) ([cbdfbb2](https://github.com/Mokto/openfingerprint/commit/cbdfbb2ea55c7e69e1b9a88da6b23d835847050e))
+* **deps:** update non-major dependencies ([#176](https://github.com/Mokto/openfingerprint/issues/176)) ([729e524](https://github.com/Mokto/openfingerprint/commit/729e52438923e0d0309550a6647fd523e0464aba))
+
 ## [1.2.4](https://github.com/Mokto/openfingerprint/compare/api-v1.2.3...api-v1.2.4) (2026-12-28)
 
 

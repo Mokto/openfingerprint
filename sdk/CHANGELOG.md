@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/Mokto/openfingerprint/compare/sdk-v1.2.0...sdk-v1.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deps:** update non-major dependencies ([#176](https://github.com/Mokto/openfingerprint/issues/176)) ([729e524](https://github.com/Mokto/openfingerprint/commit/729e52438923e0d0309550a6647fd523e0464aba))
+
 ## [1.2.0](https://github.com/Mokto/openfingerprint/compare/sdk-v1.1.1...sdk-v1.2.0) (2026-12-14)
 
 
