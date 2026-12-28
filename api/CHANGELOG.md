@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.4](https://github.com/Mokto/openfingerprint/compare/api-v1.2.3...api-v1.2.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **api:** stop snapshot reloads from exhausting memory ([#183](https://github.com/Mokto/openfingerprint/issues/183)) ([678ac27](https://github.com/Mokto/openfingerprint/commit/678ac274be7fce3bd0c8b0a723086577ca68bbdb))
+
 ## [1.2.3](https://github.com/Mokto/openfingerprint/compare/api-v1.2.2...api-v1.2.3) (2026-12-28)
 
 
