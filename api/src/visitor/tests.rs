@@ -723,11 +723,17 @@ async fn migrations_preserve_ids_frozen_decisions_and_ambiguous_roots() {
         .await
         .unwrap();
     assert!(store.migrate().await.is_err());
+    let add = "INSERT INTO of_migrations VALUES ($1, 'future')";
     client
-        .execute(
-            "INSERT INTO of_migrations VALUES ($1, 'future')",
-            &[&(MIGRATIONS.len() as i32 + 1)],
-        )
+        .execute(add, &[&(READABLE_VERSION as i32)])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.resolve(None, "next-revision", &baseline).await.status,
+        "resolved"
+    );
+    client
+        .execute(add, &[&(READABLE_VERSION as i32 + 1)])
         .await
         .unwrap();
     assert_eq!(

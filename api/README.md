@@ -1170,7 +1170,8 @@ historical inputs stay unsupported. Do not change fingerprint domains, visitor I
 namespace, old aliases or frozen decisions. `ruleVersion` records the applied visitor
 migration revision that made each decision.
 
-Deploy compatible readers before explicitly applying a rule migration. Backfills
+Deploy compatible readers before explicitly applying a rule migration. This release
+also reads revision 6, so its replicas keep resolving while the next release migrates. Backfills
 currently run transactionally while new resolutions are blocked; large histories need
 an operator-sized maintenance window, otherwise checks may report unavailable.
 Existing identification decisions remain unchanged after upgrading. Older binaries
