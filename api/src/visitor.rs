@@ -23,6 +23,8 @@ const MIGRATIONS: [&str; 5] = [
     include_str!("../migrations/004_browser_tokens.sql"),
     include_str!("../migrations/005_normalized_browser.sql"),
 ];
+// One ahead of MIGRATIONS, so pods stay up while revision 6 is applied before they are replaced.
+const READABLE_VERSION: usize = 6;
 const LOCALE_RULE: &str = "locale-v1";
 const BROWSER_TOKEN_RULE: &str = "browser-token";
 const BROWSER_TOKENS_FROM: i32 = 4;
@@ -359,7 +361,7 @@ impl Store {
             .await
             .map_err(|_| ())?
             .get(0);
-        if version < 1 || version as usize > MIGRATIONS.len() {
+        if version < 1 || version as usize > READABLE_VERSION {
             return Err(());
         }
         let mut decision = Decision::unknown("insufficient_evidence");
