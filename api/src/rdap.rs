@@ -115,8 +115,11 @@ impl Rdap {
         cache: crate::cache::Cache,
     ) -> Result<Self, &'static str> {
         let servers = parse_bootstrap(bootstrap, allow_http).ok_or("Invalid RDAP bootstrap")?;
+        // ponytail: ring's provider is deprecated; upgrade path in identify.rs.
+        #[allow(deprecated)]
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
+            .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+            .map_err(|_| "Invalid RDAP TLS configuration")?
             .https_or_http()
             .enable_http1()
             .build();

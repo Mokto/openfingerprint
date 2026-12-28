@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io::BufReader, time::Duration};
+use std::{collections::BTreeMap, io::BufReader, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -149,9 +149,15 @@ impl Store {
         {
             return Err("Invalid OPENFINGERPRINT_VISITOR_NAMESPACE");
         }
-        let tls = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        // ponytail: ring's provider is deprecated; upgrade path in identify.rs.
+        #[allow(deprecated)]
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| "Invalid PostgreSQL TLS configuration")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let pool = Pool::builder(Manager::new(config, MakeRustlsConnect::new(tls)))
             .max_size(8)
             .build()
