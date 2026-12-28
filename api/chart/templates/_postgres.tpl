@@ -2,6 +2,13 @@
 {{- if not (kindIs "bool" .Values.postgres.requireVisitorScope) }}{{ fail "postgres.requireVisitorScope must be a boolean" }}{{ end -}}
 {{- if or (not (kindIs "string" .Values.postgres.visitorScope)) (and .Values.postgres.visitorScope (not (regexMatch "^[A-Za-z0-9_-]{1,128}$" .Values.postgres.visitorScope))) }}{{ fail "postgres.visitorScope must be empty or 1-128 ASCII letters, digits, underscores or hyphens" }}{{ end -}}
 {{- if and .Values.postgres.requireVisitorScope .Values.postgres.visitorScope }}{{ fail "postgres.visitorScope cannot be set with postgres.requireVisitorScope" }}{{ end -}}
+{{- $days := .Values.postgres.visitorRetentionDays | default "" | toString -}}
+{{- if eq (toString .Values.postgres.visitorRetentionDays) "0" }}{{ fail "postgres.visitorRetentionDays must be empty or 30-3650" }}{{ end -}}
+{{- if and $days (or (not (regexMatch "^[0-9]+$" $days)) (lt (atoi $days) 30) (gt (atoi $days) 3650)) }}{{ fail "postgres.visitorRetentionDays must be empty or 30-3650" }}{{ end -}}
+{{- with $days }}
+- name: OPENFINGERPRINT_VISITOR_RETENTION_DAYS
+  value: {{ . | quote }}
+{{- end }}
 {{- with .Values.postgres.visitorScope }}
 - name: OPENFINGERPRINT_VISITOR_SCOPE
   value: {{ . | quote }}

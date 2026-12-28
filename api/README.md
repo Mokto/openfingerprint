@@ -59,7 +59,8 @@ only an `ip` your backend passes is evaluated. Identification-only calls do not 
 The process retains read-only domain/country/network datasets; the RDAP cache and
 identifications are shared in Redis, not an in-memory fallback. There is no visitor
 history unless PostgreSQL-backed [visitor reconciliation](#visitor-reconciliation) is configured.
-Its canonical IDs, exact aliases and reference hashes have no automatic expiry. The internal listener does no rate limiting: apply quotas at your gateway. The
+Its canonical IDs, exact aliases and reference hashes have no automatic expiry unless
+[`OPENFINGERPRINT_VISITOR_RETENTION_DAYS`](#configuration) is set. The internal listener does no rate limiting: apply quotas at your gateway. The
 public listener limits each client network.
 
 A separate operator updater refreshes public snapshots without rebuilding the
@@ -131,6 +132,7 @@ build arguments, command-line arguments or logs.
 | `OPENFINGERPRINT_VISITOR_NAMESPACE` | Required with PostgreSQL: 1–64 ASCII letters, digits, underscores or hyphens. Stable deployment boundary, stamped on identifications. Do not change it during rule upgrades. |
 | `OPENFINGERPRINT_VISITOR_SCOPE` | Requires PostgreSQL. Optional stable default customer scope for checks without `visitorScope`: 1–128 ASCII letters, digits, underscores or hyphens. Unset preserves the existing unscoped partition and its IDs. Changing it starts a separate identity partition. |
 | `OPENFINGERPRINT_VISITOR_REQUIRE_SCOPE` | `true` requires an explicit `visitorScope` on every identification check, rejecting a missing scope with HTTP 400 / RPC `INVALID_ARGUMENT`. Default `false`. Cannot be combined with a default scope. Use this for shared hosted deployments with PostgreSQL. |
+| `OPENFINGERPRINT_VISITOR_RETENTION_DAYS` | Optional, with PostgreSQL: delete visitors not seen for this many days, 30–3650, unless [held](#retention-and-holds). Unset or empty, the default, never expires them; any other value fails startup. Needs migration 006. |
 | `OPENFINGERPRINT_DOMAIN_DATA` | Optional read-only snapshot path; otherwise uses the bundled snapshot. Missing/invalid overrides yield unknown domain facts without disabling browser verification. |
 | `OPENFINGERPRINT_DOMAIN_DATA_RELOAD_SECONDS` | Seconds between checks of the override file, 1–86400, default 60. A changed file that fails to read or parse is rejected and the last valid snapshot stays until its sources expire. |
 | `OPENFINGERPRINT_COUNTRY_DATA` | Optional read-only DB-IP Country Lite MMDB path. Without it, IP checks return `unknown/not_configured`. Missing/invalid files yield unknown country results without disabling other checks. |
@@ -1067,8 +1069,9 @@ The internal listener must remain private; required-scope mode is not authentica
 
 PostgreSQL retains visitor references, original component/hint and group hashes,
 exclusion/schema metadata, exact aliases (including optional browser version diagnostics),
-browser token hashes and migration history until explicit deletion.
-There is no 30-day rotation or inactivity expiry. No IP, raw header, raw probe, JA4,
+browser token hashes and migration history until explicit deletion or, for visitors, the
+optional [retention](#retention-and-holds).
+There is no 30-day rotation, and by default no inactivity expiry. No IP, raw header, raw probe, JA4,
 account, email or behavioral history is copied into this store. Hashes remain
 pseudonymous data, including low-entropy values that can be guessed.
 
@@ -1076,7 +1079,8 @@ Identification decisions expire at the original observation deadline, not one ho
 after the first lookup. Expired decisions cannot be read and are pruned in indexed
 batches of 1,000, normally every minute, draining additional batches immediately.
 Physical deletion can lag during an outage or backlog; backups need their own retention
-and deletion policy. Canonical profiles and exact aliases are not pruned.
+and deletion policy. Canonical profiles and exact aliases are pruned only with their
+expired visitor.
 
 A transaction takes a shared migration lock and deterministic identification/signature
 locks before reading candidates or writing visitors, aliases and decisions together.
@@ -1090,7 +1094,7 @@ The continuity guarantee depends on retaining the authoritative database and its
 acknowledged writes. Use durable storage, tested backups and a failover policy matching
 your recovery-point requirement. Recovering an old backup can lose newer identities;
 no matching algorithm repairs lost authoritative history. Configure gateway quotas and
-database capacity for indefinite alias growth. Storage rejection is unavailable, never
+database capacity for alias growth, which is indefinite without a retention. Storage rejection is unavailable, never
 a reason to evict identities or mint substitutes.
 
 For an approved full namespace deletion, an operator can run parameterized equivalents
@@ -1130,6 +1134,28 @@ the deletion. The visitor's next visit gets a new ID. It takes the same locks as
 reconciliation, so a concurrent check either finishes first or sees a new visitor. Backups
 keep their own retention. There is no gRPC form.
 
+#### Retention and holds
+
+With `OPENFINGERPRINT_VISITOR_RETENTION_DAYS` set, each replica deletes, every minute and
+in batches of 1,000, visitors not seen for that many days, with their exact aliases, rule
+indexes and browser tokens. A returning browser then gets a new ID.
+
+"Last seen" is the last time `/v1/check` reconciled an identification to the visitor,
+recorded to day precision (rewritten only when more than a day old). Existing visitors
+start their clock when migration 006 is applied.
+
+To keep one visitor regardless of retention, hold it:
+
+```json
+POST /v1/visitors/hold
+{"visitorId":"<visitor ID>","visitorScope":"customer-account-id"}
+```
+
+It holds that visitor on every site in the partition and answers `{"held":true}`, or
+`{"held":false}` when the partition has no such visitor. Scope, `Origin` and error rules
+are those of `/v1/visitors/delete`; it also returns `503 unavailable` before migration 006.
+There is no release endpoint or gRPC form. Explicit deletion still removes a held visitor.
+
 #### Forward migrations and later rules
 
 Committed SQL in `api/migrations/` is append-only. `--migrate-visitors` checks ordered
@@ -1163,6 +1189,11 @@ alias. A matching digest is not evidence that two visitors are the same: the cli
 forge it, and real browser updates can change other probes. It is not a matching index,
 part of a reference profile or included in responses.
 
+Migration 006 adds `of_visitors.last_seen_at` and `held` for [retention](#retention-and-holds),
+with the indexes expiry needs. Existing visitors are seen as of the migration and unheld;
+matching is unchanged. The previous release already reads revision 6, so roll it out
+before migrating and its replicas keep resolving.
+
 To add a rule, add a new numbered SQL migration and register it in `MIGRATIONS` in
 `src/visitor.rs`, implement its bounded comparison and locking, and extend the labelled
 regression cases. Derive new indexes only from available retained evidence; missing
@@ -1170,8 +1201,7 @@ historical inputs stay unsupported. Do not change fingerprint domains, visitor I
 namespace, old aliases or frozen decisions. `ruleVersion` records the applied visitor
 migration revision that made each decision.
 
-Deploy compatible readers before explicitly applying a rule migration. This release
-also reads revision 6, so its replicas keep resolving while the next release migrates. Backfills
+Deploy compatible readers before explicitly applying a rule migration. Backfills
 currently run transactionally while new resolutions are blocked; large histories need
 an operator-sized maintenance window, otherwise checks may report unavailable.
 Existing identification decisions remain unchanged after upgrading. Older binaries

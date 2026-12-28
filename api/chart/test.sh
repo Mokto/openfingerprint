@@ -324,4 +324,12 @@ for setting in "postgres.visitorScope=customer-a" "postgres.requireVisitorScope=
   if render --set "$setting" >/dev/null 2>&1; then echo "Visitor scopes require PostgreSQL: $setting" >&2; exit 1; fi
 done
 if render "${pg[@]}" --set postgres.visitorScope=customer-a --set postgres.requireVisitorScope=true >/dev/null 2>&1; then echo "Required request scopes must reject a shared default" >&2; exit 1; fi
+render "${pg[@]}" > "$rendered"
+grep -q OPENFINGERPRINT_VISITOR_RETENTION_DAYS "$rendered" && { echo "Visitors must not expire by default" >&2; exit 1; }
+render "${pg[@]}" --set postgres.visitorRetentionDays=90 > "$rendered"
+grep -A1 'name: OPENFINGERPRINT_VISITOR_RETENTION_DAYS' "$rendered" | grep -q 'value: "90"' || { echo "Retention must reach the API" >&2; exit 1; }
+for bad in 29 3651 0 forever; do
+  if render "${pg[@]}" --set "postgres.visitorRetentionDays=$bad" >/dev/null 2>&1; then echo "Retention must reject $bad" >&2; exit 1; fi
+done
+if render --set postgres.visitorRetentionDays=90 >/dev/null 2>&1; then echo "Retention requires PostgreSQL" >&2; exit 1; fi
 echo "External PostgreSQL, retained database, migration Job, CA, customer scopes and network isolation checks passed."

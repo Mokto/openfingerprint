@@ -16,18 +16,18 @@ use crate::check::ApiError;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MIGRATION_LOCK: i64 = 0x4f46505649534954;
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../migrations/001_visitors.sql"),
     include_str!("../migrations/002_locale_rule.sql"),
     include_str!("../migrations/003_retire_locale_rule.sql"),
     include_str!("../migrations/004_browser_tokens.sql"),
     include_str!("../migrations/005_normalized_browser.sql"),
+    include_str!("../migrations/006_visitor_retention.sql"),
 ];
-// One ahead of MIGRATIONS, so pods stay up while revision 6 is applied before they are replaced.
-const READABLE_VERSION: usize = 6;
 const LOCALE_RULE: &str = "locale-v1";
 const BROWSER_TOKEN_RULE: &str = "browser-token";
 const BROWSER_TOKENS_FROM: i32 = 4;
+const RETENTION_FROM: i32 = 6;
 const CANDIDATE_LIMIT: usize = 8;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -71,6 +71,7 @@ pub struct Store {
     namespace: String,
     default_scope: Option<String>,
     require_scope: bool,
+    retention_days: Option<i32>,
 }
 
 impl Store {
@@ -85,6 +86,11 @@ impl Store {
             Ok("true") => true,
             Ok("false") | Err(std::env::VarError::NotPresent) => false,
             _ => return Err("Invalid OPENFINGERPRINT_VISITOR_REQUIRE_SCOPE"),
+        };
+        let retention_days = match std::env::var("OPENFINGERPRINT_VISITOR_RETENTION_DAYS") {
+            Ok(days) => parse_retention(Some(&days))?,
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err("Invalid OPENFINGERPRINT_VISITOR_RETENTION_DAYS"),
         };
         let url = match std::env::var("OPENFINGERPRINT_POSTGRES_URL") {
             Ok(url) => url,
@@ -124,7 +130,9 @@ impl Store {
                     .map_err(|_| "Invalid PostgreSQL CA")?;
             }
         }
-        Self::new(config, namespace, roots, default_scope, require_scope).map(Some)
+        let mut store = Self::new(config, namespace, roots, default_scope, require_scope)?;
+        store.retention_days = retention_days;
+        Ok(Some(store))
     }
 
     pub(crate) fn new(
@@ -161,6 +169,7 @@ impl Store {
             namespace,
             default_scope,
             require_scope,
+            retention_days: None,
         })
     }
 
@@ -361,7 +370,7 @@ impl Store {
             .await
             .map_err(|_| ())?
             .get(0);
-        if version < 1 || version as usize > READABLE_VERSION {
+        if version < 1 || version as usize > MIGRATIONS.len() {
             return Err(());
         }
         let mut decision = Decision::unknown("insufficient_evidence");
@@ -446,7 +455,14 @@ impl Store {
             }
         }
         let visitor = match visitor {
-            Some(visitor) => visitor,
+            Some(visitor) => {
+                // Must precede the other writes: the row lock keeps a concurrent expiry off it.
+                if version >= RETENTION_FROM {
+                    transaction.execute("UPDATE of_visitors SET last_seen_at = now() WHERE namespace=$1 AND site=$2 AND visitor_id=$3 AND last_seen_at < now() - interval '1 day'",
+                        &[&namespace, &site, &visitor]).await.map_err(|_| ())?;
+                }
+                visitor
+            }
             None => {
                 method = "new";
                 let visitor = crate::identify::new_id().ok_or(())?;
@@ -561,6 +577,63 @@ impl Store {
         Ok(deleted > 0)
     }
 
+    /// Exempts one visitor of a customer partition from expiry. `Ok(false)` when the
+    /// partition has no such visitor.
+    pub async fn hold_visitor(&self, scope: Option<&str>, visitor: &str) -> Result<bool, ()> {
+        if !self.valid_scope(scope) || !crate::identify::valid_id(visitor) {
+            return Err(());
+        }
+        let namespace = self.partition(scope);
+        tokio::time::timeout(TIMEOUT, self.hold_inner(&namespace, visitor))
+            .await
+            .map_err(|_| ())?
+    }
+
+    async fn hold_inner(&self, namespace: &str, visitor: &str) -> Result<bool, ()> {
+        let mut client = self.pool.get().await.map_err(|_| ())?;
+        let transaction = client.transaction().await.map_err(|_| ())?;
+        transaction.batch_execute("SET LOCAL statement_timeout = '1500ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL synchronous_commit = on")
+            .await.map_err(|_| ())?;
+        let version: i32 = transaction
+            .query_one("SELECT COALESCE(MAX(version), 0) FROM of_migrations", &[])
+            .await
+            .map_err(|_| ())?
+            .get(0);
+        if version < RETENTION_FROM {
+            return Err(());
+        }
+        let held = transaction
+            .execute(
+                "UPDATE of_visitors SET held = true WHERE namespace=$1 AND visitor_id=$2",
+                &[&namespace, &visitor],
+            )
+            .await
+            .map_err(|_| ())?;
+        transaction.commit().await.map_err(|_| ())?;
+        Ok(held > 0)
+    }
+
+    /// Deletes up to 1,000 unused visitors and returns how many; nothing without a retention.
+    pub async fn expire(&self) -> Result<u64, ()> {
+        let Some(days) = self.retention_days else {
+            return Ok(0);
+        };
+        tokio::time::timeout(TIMEOUT, async {
+            let client = self.pool.get().await.map_err(|_| ())?;
+            let version: i32 = client
+                .query_one("SELECT COALESCE(MAX(version), 0) FROM of_migrations", &[])
+                .await
+                .map_err(|_| ())?
+                .get(0);
+            if version < RETENTION_FROM {
+                return Ok(0);
+            }
+            // FOR UPDATE re-checks the conditions on the latest row, so a touched or held visitor stays.
+            client.execute("WITH unused AS MATERIALIZED (SELECT namespace, site, visitor_id FROM of_visitors WHERE NOT held AND last_seen_at < now() - make_interval(days => $1) ORDER BY last_seen_at LIMIT 1000 FOR UPDATE SKIP LOCKED) DELETE FROM of_visitors AS visitor USING unused WHERE visitor.namespace = unused.namespace AND visitor.site = unused.site AND visitor.visitor_id = unused.visitor_id", &[&days])
+                .await.map_err(|_| ())
+        }).await.map_err(|_| ())?
+    }
+
     pub async fn prune(&self) -> Result<u64, ()> {
         tokio::time::timeout(TIMEOUT, async {
             let client = self.pool.get().await.map_err(|_| ())?;
@@ -572,17 +645,17 @@ impl Store {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct DeleteRequest {
+pub(crate) struct VisitorRequest {
     visitor_id: String,
     visitor_scope: Option<String>,
 }
 
-pub(crate) async fn delete(
-    State(state): State<std::sync::Arc<crate::check::AppState>>,
+async fn visitor_request(
+    state: &crate::check::AppState,
     request: Request,
-) -> Result<Response, ApiError> {
+) -> Result<(&Store, VisitorRequest), ApiError> {
     state.reject_browsers(request.headers())?;
-    let Json(input) = Json::<DeleteRequest>::from_request(request, &())
+    let Json(input) = Json::<VisitorRequest>::from_request(request, &())
         .await
         .map_err(crate::check::json_error)?;
     let scope = input.visitor_scope.as_deref();
@@ -595,11 +668,43 @@ pub(crate) async fn delete(
     {
         return Err(ApiError::invalid());
     }
+    Ok((store, input))
+}
+
+pub(crate) async fn delete(
+    State(state): State<std::sync::Arc<crate::check::AppState>>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let (store, input) = visitor_request(&state, request).await?;
     let deleted = store
-        .delete_visitor(scope, &input.visitor_id)
+        .delete_visitor(input.visitor_scope.as_deref(), &input.visitor_id)
         .await
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
     Ok(Json(serde_json::json!({"deleted": deleted})).into_response())
+}
+
+pub(crate) async fn hold(
+    State(state): State<std::sync::Arc<crate::check::AppState>>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let (store, input) = visitor_request(&state, request).await?;
+    let held = store
+        .hold_visitor(input.visitor_scope.as_deref(), &input.visitor_id)
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
+    Ok(Json(serde_json::json!({"held": held})).into_response())
+}
+
+fn parse_retention(value: Option<&str>) -> Result<Option<i32>, &'static str> {
+    value
+        .filter(|days| !days.is_empty())
+        .map(|days| {
+            days.parse()
+                .ok()
+                .filter(|days| (30..=3650).contains(days))
+                .ok_or("OPENFINGERPRINT_VISITOR_RETENTION_DAYS must be 30-3650")
+        })
+        .transpose()
 }
 
 pub(crate) fn valid_scope(scope: &str) -> bool {

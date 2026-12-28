@@ -39,6 +39,7 @@ fn app(state: Arc<check::AppState>) -> Router {
             .route("/health", get(|| async { "ok" }))
             .route("/v1/check", post(check::check))
             .route("/v1/visitors/delete", post(visitor::delete))
+            .route("/v1/visitors/hold", post(visitor::hold))
             .merge(rpc::routes(state.clone()))
             .layer(DefaultBodyLimit::max(check::BODY_LIMIT))
             .with_state(state),
@@ -157,6 +158,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tick.tick().await;
                 if let Some(visitors) = &state.visitors {
                     while matches!(visitors.prune().await, Ok(1000)) {
+                        tokio::task::yield_now().await;
+                    }
+                    while matches!(visitors.expire().await, Ok(1000)) {
                         tokio::task::yield_now().await;
                     }
                 }
