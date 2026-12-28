@@ -303,10 +303,12 @@ try {
 	assert.equal((await post(JSON.stringify({ ...JSON.parse(evidence()), unknownField: 1 }), allowed)).status, 400, 'other unknown fields are still invalid evidence');
 
 	phase = 'rate limit and metrics';
-	const consumed = (await Promise.all(['stored', 'invalid', 'error'].map(result => metric(`openfingerprint_identifications_total{result="${result}"}`)))).reduce((a, b) => a + b, 0);
+	// The limiter counts per clock minute, so both limit checks must finish inside one.
+	await new Promise((resolve) => setTimeout(resolve, 60_100 - (Date.now() % 60_000)));
+	assert.equal((await post(evidence(), { origin: 'https://evil.test' })).status, 403, 'refused origins do not use up the limit');
 	let limited = 0;
 	for (let i = 0; i < 61 && !limited; i++) if ((await post(evidence(), allowed)).status === 429) limited = i;
-	assert.equal(limited, 60 - consumed, 'the per-network limit applies after exactly 60 allowed-origin posts a minute');
+	assert.equal(limited, 60, 'the per-network limit applies after exactly 60 allowed-origin posts a minute');
 	for (const [name, minimum] of [
 		['openfingerprint_identifications_total{result="stored"}', 2],
 		['openfingerprint_identifications_total{result="origin_refused"}', 2],
