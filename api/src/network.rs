@@ -163,10 +163,53 @@ fn listed(set: &HashSet<IpNet>, ip: IpAddr) -> bool {
     })
 }
 
+fn read_asn(path: &Path, revision: &str) -> Result<maxminddb::Reader<Vec<u8>>, ()> {
+    let file = path
+        .parent()
+        .ok_or(())?
+        .join(format!("asn-{revision}.mmdb"));
+    let bytes = read(&file, ASN_LIMIT).ok_or(())?;
+    if sha256(&bytes) != revision {
+        return Err(());
+    }
+    let reader = maxminddb::Reader::from_source(bytes).map_err(|_| ())?;
+    reader.verify().map_err(|_| ())?;
+    if !matches!(
+        reader.metadata().database_type.as_str(),
+        "DBIP-ASN-Lite" | "DBIP-ASN-Lite (compat=GeoLite2-ASN)"
+    ) || reader.metadata().ip_version != 6
+        || reader.metadata().build_epoch == 0
+    {
+        return Err(());
+    }
+    let mut records = 0;
+    for record in reader.networks(Default::default()).map_err(|_| ())? {
+        let asn = record
+            .map_err(|_| ())?
+            .decode::<Asn>()
+            .map_err(|_| ())?
+            .ok_or(())?;
+        records += 1;
+        if records > 2_000_000
+            || asn.autonomous_system_organization.len() > 512
+            || asn
+                .autonomous_system_organization
+                .chars()
+                .any(char::is_control)
+        {
+            return Err(());
+        }
+    }
+    if records == 0 {
+        return Err(());
+    }
+    Ok(reader)
+}
+
 pub struct Data {
     metadata: [Option<Metadata>; SOURCES],
     tor: HashMap<IpAddr, Option<u64>>,
-    hosting: HashMap<IpNet, BTreeSet<String>>,
+    hosting: HashMap<IpNet, Vec<Arc<str>>>,
     vpn: HashSet<IpNet>,
     vpn_servers: HashSet<IpNet>,
     privatevpn_servers: HashSet<IpNet>,
@@ -180,7 +223,7 @@ pub struct Data {
     ipgeo_vpn: HashMap<IpNet, VpnRange>,
     datacenter: HashSet<IpNet>,
     proxy: HashMap<IpAddr, BTreeSet<String>>,
-    asn: Option<maxminddb::Reader<Vec<u8>>>,
+    asn: Option<Arc<maxminddb::Reader<Vec<u8>>>>,
     reason: &'static str,
 }
 impl Data {
@@ -206,7 +249,7 @@ impl Data {
             reason,
         }
     }
-    fn load(path: &Path, bytes: &[u8]) -> Result<Self, ()> {
+    fn load(path: &Path, bytes: &[u8], previous: Option<&Self>) -> Result<Self, ()> {
         if bytes.len() as u64 > MANIFEST_LIMIT {
             return Err(());
         }
@@ -268,6 +311,7 @@ impl Data {
             {
                 return Err(());
             }
+            let mut names = HashSet::<Arc<str>>::new();
             for entry in source.entries {
                 if entry.network.ip() != entry.network.network()
                     || entry.network.prefix() == 0
@@ -280,10 +324,17 @@ impl Data {
                 {
                     return Err(());
                 }
-                data.hosting
-                    .entry(entry.network)
-                    .or_default()
-                    .insert(entry.provider);
+                let name = names.get(entry.provider.as_str()).cloned();
+                let name = name.unwrap_or_else(|| {
+                    let name = Arc::<str>::from(entry.provider);
+                    names.insert(name.clone());
+                    name
+                });
+                let listed = data.hosting.entry(entry.network).or_default();
+                if !listed.contains(&name) {
+                    listed.reserve_exact(1);
+                    listed.push(name);
+                }
             }
             data.metadata[1] = Some(source.metadata);
         }
@@ -291,44 +342,16 @@ impl Data {
             if !metadata.valid("dbip_asn", "CC-BY-4.0", 45 * DAY) || metadata.revision.len() != 64 {
                 return Err(());
             }
-            let file = path
-                .parent()
-                .ok_or(())?
-                .join(format!("asn-{}.mmdb", metadata.revision));
-            let bytes = read(&file, ASN_LIMIT).ok_or(())?;
-            if sha256(&bytes) != metadata.revision {
-                return Err(());
-            }
-            let reader = maxminddb::Reader::from_source(bytes).map_err(|_| ())?;
-            reader.verify().map_err(|_| ())?;
-            if !matches!(
-                reader.metadata().database_type.as_str(),
-                "DBIP-ASN-Lite" | "DBIP-ASN-Lite (compat=GeoLite2-ASN)"
-            ) || reader.metadata().ip_version != 6
-                || reader.metadata().build_epoch == 0
-                || reader.metadata().build_epoch > metadata.fetched_at_unix
-            {
-                return Err(());
-            }
-            let mut records = 0;
-            for record in reader.networks(Default::default()).map_err(|_| ())? {
-                let asn = record
-                    .map_err(|_| ())?
-                    .decode::<Asn>()
-                    .map_err(|_| ())?
-                    .ok_or(())?;
-                records += 1;
-                if records > 2_000_000
-                    || asn.autonomous_system_organization.len() > 512
-                    || asn
-                        .autonomous_system_organization
-                        .chars()
-                        .any(char::is_control)
-                {
-                    return Err(());
-                }
-            }
-            if records == 0 {
+            // The revision is the file's SHA-256, so a loaded database never needs checking again.
+            let loaded = previous.and_then(|data| {
+                let revision = &data.metadata[2].as_ref()?.revision;
+                (*revision == metadata.revision).then(|| data.asn.clone())?
+            });
+            let reader = match loaded {
+                Some(reader) => reader,
+                None => Arc::new(read_asn(path, &metadata.revision)?),
+            };
+            if reader.metadata().build_epoch > metadata.fetched_at_unix {
                 return Err(());
             }
             metadata.updated_at_unix = metadata.updated_at_unix.min(reader.metadata().build_epoch);
@@ -535,7 +558,7 @@ impl Data {
         for prefix in 1..=if ip.is_ipv4() { 32 } else { 128 } {
             let network = IpNet::new(ip, prefix).unwrap().network();
             if let Some(names) = self.hosting.get(&IpNet::new(network, prefix).unwrap()) {
-                providers.extend(names.iter());
+                providers.extend(names.iter().map(|name| &**name));
             }
         }
         let hosting = self.fact(
@@ -689,7 +712,7 @@ impl Store {
         match bytes
             .as_deref()
             .ok_or(())
-            .and_then(|bytes| Data::load(path, bytes))
+            .and_then(|bytes| Data::load(path, bytes, Some(&self.current())))
         {
             Ok(data) => {
                 *self.data.write().unwrap() = Arc::new(data);
@@ -749,7 +772,7 @@ impl Store {
 
 pub fn validate(path: &Path) -> Result<(), &'static str> {
     let bytes = read(path, MANIFEST_LIMIT).ok_or("Invalid network snapshot")?;
-    Data::load(path, &bytes)
+    Data::load(path, &bytes, None)
         .map(|_| ())
         .map_err(|_| "Invalid network snapshot")
 }
@@ -857,9 +880,27 @@ mod tests {
         Data::load(
             Path::new("/tmp/network.json"),
             &serde_json::to_vec(&snapshot()).unwrap(),
+            None,
         )
         .unwrap()
     }
+    #[test]
+    fn a_hosting_range_lists_each_provider_once_in_order() {
+        let mut input = snapshot();
+        input["hosting"]["entries"] =
+            json!(["Zed", "Acme", "Zed"].map(|p| json!({"network":"8.8.8.0/24","provider":p})));
+        let data = Data::load(
+            Path::new("/tmp/network.json"),
+            &serde_json::to_vec(&input).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            data.check_at("8.8.8.8".parse().unwrap(), "request", 1500)["hosting"]["value"]["providers"],
+            json!(["Acme", "Zed"])
+        );
+    }
+
     #[test]
     fn fresh_evidence_and_missingness_are_independent() {
         let d = fixture();
@@ -937,7 +978,8 @@ mod tests {
         assert!(
             Data::load(
                 Path::new("/tmp/network.json"),
-                &serde_json::to_vec(&bad).unwrap()
+                &serde_json::to_vec(&bad).unwrap(),
+                None
             )
             .is_err()
         );
@@ -946,7 +988,8 @@ mod tests {
         assert!(
             Data::load(
                 Path::new("/tmp/network.json"),
-                &serde_json::to_vec(&bad).unwrap()
+                &serde_json::to_vec(&bad).unwrap(),
+                None
             )
             .is_err()
         );
@@ -955,7 +998,8 @@ mod tests {
         assert!(
             Data::load(
                 Path::new("/tmp/network.json"),
-                &serde_json::to_vec(&bad).unwrap()
+                &serde_json::to_vec(&bad).unwrap(),
+                None
             )
             .is_err()
         );
@@ -971,7 +1015,7 @@ mod tests {
         input["vpn_servers"] = json!({"metadata":metadata,"entries":[
             {"network":"1.1.1.1/32"},{"network":"::ffff:1.1.1.1/128"},
             {"network":"2001:4860:4860::8888/128"},{"network":"9.9.9.9/32"}]});
-        let data = Data::load(path, &serde_json::to_vec(&input).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&input).unwrap(), None).unwrap();
         let c = |ip: &str, time| data.check_at(ip.parse().unwrap(), "peer", time);
         let hit = c("1.1.1.1", 1500);
         assert_eq!(hit["vpn"]["value"], json!({"scope":"listed_vpn_server"}));
@@ -996,13 +1040,13 @@ mod tests {
         assert!(expired["vpn"]["value"].is_null());
         assert_eq!(expired["vpn"]["status"], "stale_data");
         input["vpn"]["metadata"]["expires_at_unix"] = json!(1200);
-        let data = Data::load(path, &serde_json::to_vec(&input).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&input).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("9.9.9.9".parse().unwrap(), "peer", 1500)["vpn"]["value"]["scope"],
             "listed_vpn_server"
         );
         let only = json!({"version":1,"vpn_servers":input["vpn_servers"]});
-        let data = Data::load(path, &serde_json::to_vec(&only).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&only).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("1.1.1.1".parse().unwrap(), "peer", 2000)["vpn"]["status"],
             "stale_data"
@@ -1019,11 +1063,11 @@ mod tests {
         ] {
             let mut bad = only.clone();
             bad["vpn_servers"]["entries"][0]["network"] = json!(network);
-            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
         }
         let mut bad = only;
         bad["vpn_servers"]["metadata"]["license"] = json!("MIT");
-        assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+        assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
     }
     #[test]
     fn privatevpn_servers_have_independent_monthly_freshness_and_provenance() {
@@ -1038,7 +1082,7 @@ mod tests {
         metadata["license"] = json!("CC0-1.0");
         metadata["expires_at_unix"] = json!(2000);
         input["vpn_servers"] = json!({"metadata":metadata,"entries":[{"network":"1.1.1.1/32"}]});
-        let data = Data::load(path, &serde_json::to_vec(&input).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&input).unwrap(), None).unwrap();
         let c = |ip: &str, time| data.check_at(ip.parse().unwrap(), "peer", time);
         let hit = c("193.104.211.5", 1500);
         assert_eq!(hit["vpn"]["value"], json!({"scope":"listed_vpn_server"}));
@@ -1058,7 +1102,7 @@ mod tests {
         assert!(expired["vpn"]["value"].is_null());
         assert_eq!(expired["vpn"]["status"], "stale_data");
         let only = json!({"version":1,"privatevpn_servers":input["privatevpn_servers"]});
-        let data = Data::load(path, &serde_json::to_vec(&only).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&only).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("193.104.211.5".parse().unwrap(), "peer", 999)["vpn"]["status"],
             "clock_skew"
@@ -1070,7 +1114,7 @@ mod tests {
         for network in ["193.104.211.0/24", "127.0.0.1/32"] {
             let mut bad = only.clone();
             bad["privatevpn_servers"]["entries"][0]["network"] = json!(network);
-            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
         }
         for (key, value) in [
             ("license", json!("CC0-1.0")),
@@ -1078,7 +1122,7 @@ mod tests {
         ] {
             let mut bad = only.clone();
             bad["privatevpn_servers"]["metadata"][key] = value;
-            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
         }
     }
     #[test]
@@ -1100,7 +1144,7 @@ mod tests {
             let mut input = json!({"version":1});
             input[id] = json!({"metadata":metadata,"entries":[
                 {"network":"1.1.1.10/32"},{"network":"::ffff:1.1.1.10/128"},{"network":"2001:4860:4860::10/128"}]});
-            let data = Data::load(path, &serde_json::to_vec(&input).unwrap()).unwrap();
+            let data = Data::load(path, &serde_json::to_vec(&input).unwrap(), None).unwrap();
             let c = |ip: &str, time| data.check_at(ip.parse().unwrap(), "peer", time);
             for ip in ["1.1.1.10", "2001:4860:4860::10"] {
                 let hit = c(ip, 1000 + 30 * DAY);
@@ -1113,7 +1157,7 @@ mod tests {
             for network in ["1.1.1.0/24", "127.0.0.1/32", "2001:db8::1/128"] {
                 let mut bad = input.clone();
                 bad[id]["entries"][0]["network"] = json!(network);
-                assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+                assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
             }
             for (key, value) in [
                 ("license", json!("CC0-1.0")),
@@ -1121,17 +1165,17 @@ mod tests {
             ] {
                 let mut bad = input.clone();
                 bad[id]["metadata"][key] = value;
-                assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+                assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
             }
             combined[id] = input[id].clone();
         }
-        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("1.1.1.10".parse().unwrap(), "peer", 1500)["vpn"]["source"]["id"],
             "cyberghost_servers"
         );
         combined["cyberghost_servers"]["metadata"]["expires_at_unix"] = json!(1500);
-        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("1.1.1.10".parse().unwrap(), "peer", 1500)["vpn"]["source"]["id"],
             "expressvpn_servers"
@@ -1148,7 +1192,7 @@ mod tests {
             {"network":"8.8.0.0/16","provider":"","basis":"asn"},
             {"network":"8.8.8.0/24","provider":"testvpn","basis":"cluster"},
             {"network":"9.9.9.0/24","provider":"testvpn","basis":"x4bnet"}]}});
-        let data = Data::load(path, &serde_json::to_vec(&input).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&input).unwrap(), None).unwrap();
         let c = |ip: &str, time| data.check_at(ip.parse().unwrap(), "peer", time);
         let hit = c("8.8.8.8", 1500);
         assert_eq!(
@@ -1171,13 +1215,13 @@ mod tests {
         assert!(consumed["vpn"]["value"].is_null());
         let mut combined = snapshot();
         combined["ipgeo_vpn"] = input["ipgeo_vpn"].clone();
-        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("9.9.9.9".parse().unwrap(), "peer", 1500)["vpn"]["source"]["id"],
             "vpn_ranges"
         );
         combined["vpn"]["metadata"]["expires_at_unix"] = json!(1500);
-        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("9.9.9.9".parse().unwrap(), "peer", 1500)["vpn"]["source"]["id"],
             "ipgeo_vpn"
@@ -1188,7 +1232,7 @@ mod tests {
         exact_meta["expires_at_unix"] = json!(3000);
         combined["vpn_servers"] =
             json!({"metadata":exact_meta,"entries":[{"network":"8.8.8.8/32"}]});
-        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&combined).unwrap(), None).unwrap();
         assert_eq!(
             data.check_at("8.8.8.8".parse().unwrap(), "peer", 1500)["vpn"]["source"]["id"],
             "vpn_servers"
@@ -1206,11 +1250,11 @@ mod tests {
         ] {
             let mut bad = input.clone();
             bad["ipgeo_vpn"]["entries"][0][key] = value;
-            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
         }
         let mut bad = input.clone();
         bad["ipgeo_vpn"]["entries"][1] = bad["ipgeo_vpn"]["entries"][0].clone();
-        assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+        assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
         for (key, value) in [
             ("license", json!("MIT")),
             ("revision", json!("a".repeat(40))),
@@ -1218,7 +1262,7 @@ mod tests {
         ] {
             let mut bad = input.clone();
             bad["ipgeo_vpn"]["metadata"][key] = value;
-            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(Data::load(path, &serde_json::to_vec(&bad).unwrap(), None).is_err());
         }
     }
     #[test]
@@ -1235,7 +1279,7 @@ mod tests {
             {"ip":"2606:4700:4700::1111","observed_at_unix":DAY}
         ]);
         let path = Path::new("/tmp/network.json");
-        let data = Data::load(path, &serde_json::to_vec(&input).unwrap()).unwrap();
+        let data = Data::load(path, &serde_json::to_vec(&input).unwrap(), None).unwrap();
         let ip = "8.8.8.8".parse().unwrap();
         let event = data.check_at(ip, "backend_supplied", DAY + 2);
         assert_eq!(event["tor"]["value"], true);
@@ -1251,7 +1295,7 @@ mod tests {
         );
         for invalid in [0, 1, DAY + 2] {
             input["tor"]["entries"][0]["observed_at_unix"] = json!(invalid);
-            assert!(Data::load(path, &serde_json::to_vec(&input).unwrap()).is_err());
+            assert!(Data::load(path, &serde_json::to_vec(&input).unwrap(), None).is_err());
         }
     }
     #[test]
@@ -1261,6 +1305,7 @@ mod tests {
         let data = Data::load(
             Path::new("/tmp/network.json"),
             &serde_json::to_vec(&input).unwrap(),
+            None,
         )
         .unwrap();
         let legacy = data.check_at("8.8.8.8".parse().unwrap(), "peer", 1500);
@@ -1291,10 +1336,10 @@ mod tests {
         assert_eq!(store.failures.load(Ordering::Relaxed), 2);
         let mut invalid = snapshot();
         invalid["hosting"]["entries"][0]["network"] = json!("8.8.8.1/24");
-        assert!(Data::load(&path, &serde_json::to_vec(&invalid).unwrap()).is_err());
+        assert!(Data::load(&path, &serde_json::to_vec(&invalid).unwrap(), None).is_err());
         invalid = snapshot();
         invalid["tor"]["metadata"]["expires_at_unix"] = json!(999999);
-        assert!(Data::load(&path, &serde_json::to_vec(&invalid).unwrap()).is_err());
+        assert!(Data::load(&path, &serde_json::to_vec(&invalid).unwrap(), None).is_err());
         std::fs::remove_file(path).unwrap();
     }
     #[test]
