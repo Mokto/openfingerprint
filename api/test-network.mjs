@@ -448,6 +448,14 @@ try {
         const asset = `asn-${real.asn.revision}.mmdb`;
         await copyFile(resolve(dirname(realPath), asset), resolve(dirname(repairPath), asset));
         await validate(repairPath);
+        const reusePath = resolve(directory, 'reuse/network.json');
+        await mkdir(dirname(reusePath));
+        await writeFile(reusePath, JSON.stringify(real));
+        await copyFile(resolve(dirname(realPath), asset), resolve(dirname(reusePath), asset));
+        const reusing = await start({ OPENFINGERPRINT_NETWORK_DATA: reusePath });
+        await rm(resolve(dirname(reusePath), asset));
+        real.hosting.entries.push({ network: '8.8.8.8/32', provider: 'Reload marker' });
+        await writeFile(reusePath, JSON.stringify(real));
         console.log('Waiting for the 60-second reload to verify repaired ASN sidecars recover without a manifest edit.');
         await new Promise(resolve => setTimeout(resolve, 60000));
         const deadline = Date.now() + 15000;
@@ -456,6 +464,13 @@ try {
             await new Promise(resolve => setTimeout(resolve, 250));
         }
         console.log('Unchanged-manifest ASN sidecar repair and automatic reload passed.');
+        let reloaded;
+        while (!(reloaded = await check(reusing, '8.8.8.8')).hosting.value?.providers.includes('Reload marker')) {
+            assert(Date.now() < deadline, 'Changed manifest did not reload without the ASN sidecar');
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        assert.equal(reloaded.asn.value.number, 15169);
+        console.log('A changed manifest reuses the loaded ASN database while its revision is unchanged.');
     }
     for (const { output } of servers) for (const value of ['8.8.8.8', '2606:4700:4700::1111']) assert(!output.includes(value));
 } catch (error) {
