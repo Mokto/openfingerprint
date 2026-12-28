@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/Mokto/openfingerprint/compare/api-v1.2.2...api-v1.2.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **api:** keep resolving visitors while revision 6 is migrated ([#180](https://github.com/Mokto/openfingerprint/issues/180)) ([b2a5ac6](https://github.com/Mokto/openfingerprint/commit/b2a5ac62e921aac5e1719fea25887219c52f075a))
+
 ## [1.2.2](https://github.com/Mokto/openfingerprint/compare/api-v1.2.1...api-v1.2.2) (2026-12-22)
 
 
