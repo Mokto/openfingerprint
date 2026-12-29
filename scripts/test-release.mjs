@@ -34,6 +34,7 @@ for (const [path, type] of [['sdk', 'node'], ['api', 'rust']]) {
 assert(workflow.includes("if: steps.release.outputs['sdk--release_created'] == 'true'"));
 assert(workflow.includes("steps.release.outputs['sdk--tag_name']"));
 assert(workflow.includes('secrets.RELEASE_PLEASE_TOKEN }}'));
+assert((await read('.github/workflows/domain-data.yml')).includes('secrets.RELEASE_PLEASE_TOKEN }}'));
 assert(!workflow.includes('api-image.yml'));
 assert(apiPublish.includes("tags: ['api-v*']"));
 assert.deepEqual(config.packages.api['extra-files'], [{ type: 'generic', path: 'chart/Chart.yaml' }]);
