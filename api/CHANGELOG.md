@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/Mokto/openfingerprint/compare/api-v1.3.0...api-v1.3.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **data:** refresh open domain snapshot (2026-12-29) ([#190](https://github.com/Mokto/openfingerprint/issues/190)) ([9af0243](https://github.com/Mokto/openfingerprint/commit/9af02436040cdcce36878e697149f368c3f5d960))
+
 ## [1.3.0](https://github.com/Mokto/openfingerprint/compare/api-v1.2.4...api-v1.3.0) (2026-12-28)
 
 
